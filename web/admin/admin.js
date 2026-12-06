@@ -52,6 +52,11 @@
     });
   }
 
+  function showErr(e) {
+    var wrap = app.querySelector('.wrap');
+    if (wrap) flash(wrap, e && e.message ? e.message : String(e)); else alert(e && e.message ? e.message : String(e));
+  }
+
   function flash(container, text, ok) {
     var m = h('div', { class: 'msg ' + (ok ? 'ok' : 'err') }, text);
     container.prepend(m);
@@ -154,7 +159,7 @@
 
   // ---------- Site detail ----------
   function openSite(id, newSecret) {
-    api('GET', '/sites/' + id).then(function (d) { state.site = d.site; state.tab = newSecret ? 'install' : state.tab || 'settings'; renderSite(newSecret); });
+    api('GET', '/sites/' + id).then(function (d) { state.site = d.site; state.tab = newSecret ? 'install' : state.tab || 'settings'; renderSite(newSecret); }).catch(showErr);
   }
 
   function renderSite(newSecret) {
@@ -188,7 +193,8 @@
     return api('PUT', '/sites/' + state.site.id, patch).then(function (d) {
       var usage = state.site.usage_today;
       state.site = d.site; state.site.usage_today = usage;
-      flash(card, 'Yadda saxlanıldı ✓', true);
+      renderSite();
+      flash(app.querySelector('.wrap > .card:last-child') || card, 'Yadda saxlanıldı ✓', true);
     }).catch(function (e) { flash(card, e.message); });
   }
 
@@ -230,7 +236,7 @@
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Cavab dili ', h('span', { class: 'hint' }, '(Avtomatik = müştəri hansı dildə yazırsa)')), f.language),
         h('div', null, h('label', null, 'Gündəlik token limiti ', h('span', { class: 'hint' }, '(xərcə nəzarət)')), f.limit)),
-      h('label', { class: 'check' }, f.moderation, 'OpenAI moderasiyası (zərərli məzmunu bloklayır)'),
+      h('label', { class: 'check' }, f.moderation, 'Moderasiya — zərərli məzmunu bloklayır (yalnız OpenAI ilə işləyir; Gemini-də avtomatik sönülüdür)'),
       h('label', { class: 'check' }, f.active, 'Aktiv'),
       h('h3', null, '🔔 Bildirişlər — müştəri problemi / sifariş olduqda dərhal xəbər alın'),
       h('div', { class: 'row' },
@@ -299,11 +305,11 @@
       h('div', { class: 'actions' },
         h('button', { onclick: function () {
           if (!confirm('Yeni gizli açar yaradılsın? Köhnəsi dərhal etibarsız olacaq.')) return;
-          api('POST', '/sites/' + s.id + '/rotate-secret').then(function (d) { renderSite(d.secret_key); });
+          api('POST', '/sites/' + s.id + '/rotate-secret').then(function (d) { renderSite(d.secret_key); }).catch(showErr);
         } }, '🔑 Gizli açarı yenilə'),
         h('button', { onclick: function () {
           if (!confirm('Açıq açar dəyişsin? Saytdakı widget kodunu da yeniləməli olacaqsınız.')) return;
-          api('POST', '/sites/' + s.id + '/rotate-public').then(function () { openSite(s.id); });
+          api('POST', '/sites/' + s.id + '/rotate-public').then(function () { openSite(s.id); }).catch(showErr);
         } }, 'Açıq açarı yenilə')));
     return box;
   }
@@ -321,7 +327,7 @@
             h('td', null, t.summary),
             h('td', null, t.customer_name || '', t.customer_contact ? h('div', null, t.customer_contact) : null),
             h('td', null, h('button', { onclick: function () {
-              api('PATCH', '/sites/' + s.id + '/tickets/' + t.id, { status: t.status === 'open' ? 'closed' : 'open' }).then(function () { renderSite(); });
+              api('PATCH', '/sites/' + s.id + '/tickets/' + t.id, { status: t.status === 'open' ? 'closed' : 'open' }).then(function () { renderSite(); }).catch(showErr);
             } }, t.status === 'open' ? '✔ Bağla' : '↺ Aç')));
         }))));
     }).catch(function (e) { box.replaceChildren(h('div', { class: 'msg err' }, e.message)); });
@@ -339,9 +345,9 @@
           return h('tr', null, h('td', null, fmtDate(c.last_at)), h('td', null, c.channel), h('td', null, c.origin || '—'), h('td', null, c.message_count),
             h('td', null, h('button', { onclick: function () {
               api('GET', '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id) + '/messages').then(function (m) {
-                log.replaceChildren(h('h3', null, 'Söhbət'), m.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); }));
+                log.replaceChildren.apply(log, [h('h3', null, 'Söhbət')].concat(m.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); })));
                 log.scrollIntoView({ behavior: 'smooth' });
-              });
+              }).catch(showErr);
             } }, 'Bax')));
         }))), log);
     }).catch(function (e) { box.replaceChildren(h('div', { class: 'msg err' }, e.message)); });
