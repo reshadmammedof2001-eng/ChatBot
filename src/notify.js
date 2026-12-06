@@ -96,8 +96,11 @@ async function sendWebhook(url, secret, payload) {
   if (secret) {
     headers['x-chatbot-signature'] = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + body).digest('hex');
   }
-  const res = await withTimeout(safeFetch(url, { method: 'POST', headers, body }));
-  if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
+  // Redirects are never followed (SSRF), but a 3xx answer means the receiver got the POST:
+  // e.g. Google Apps Script runs doPost and then answers 302 to googleusercontent.com.
+  const res = await withTimeout(safeFetch(url, { method: 'POST', headers, body, redirect: 'manual' }));
+  await res.body?.cancel().catch(() => {});
+  if (!(res.ok || (res.status >= 300 && res.status < 400))) throw new Error(`Webhook HTTP ${res.status}`);
   return 'sent';
 }
 
