@@ -5,6 +5,8 @@ const path = require('node:path');
 const { config } = require('./config');
 const { safeEqual } = require('./security');
 const { purge } = require('./maintenance');
+const fs = require('node:fs');
+const { stamp } = require('./assets');
 
 function createApp() {
   const app = express();
@@ -56,7 +58,13 @@ function createApp() {
   app.use('/api/v1', express.json({ limit: '32kb', strict: true }), require('./routes/api'));
   app.use('/admin/api', express.json({ limit: '3mb', strict: true }), require('./routes/admin'));
 
-  const staticOpts = { index: 'index.html', dotfiles: 'deny', maxAge: config.isProd ? '1h' : 0 };
+  // Files are always revalidated; HTML references them with ?v=<content hash>, so a deploy shows at once.
+  const staticOpts = { index: false, dotfiles: 'deny', maxAge: 0 };
+  const adminIndex = stamp(fs.readFileSync(path.join(__dirname, '..', 'web', 'admin', 'index.html'), 'utf8'), '/admin/', 'admin');
+  app.get(['/admin', '/admin/', '/admin/index.html'], (req, res) => {
+    if (req.path === '/admin') return res.redirect(301, '/admin/');
+    res.set('Cache-Control', 'no-cache').type('html').send(adminIndex);
+  });
   app.use('/admin', express.static(path.join(__dirname, '..', 'web', 'admin'), staticOpts));
   app.use('/static/install', express.static(path.join(__dirname, '..', 'web', 'install'), { ...staticOpts, index: false }));
   app.use('/static/embed', express.static(path.join(__dirname, '..', 'web', 'embed'), { ...staticOpts, index: false }));

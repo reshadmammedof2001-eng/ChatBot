@@ -7,6 +7,7 @@ const express = require('express');
 const { rateLimit, ipKeyGenerator, asyncRouter } = require('../ratelimit');
 const { config } = require('../config');
 const sites = require('../sites');
+const { version } = require('../assets');
 
 const router = asyncRouter(express.Router());
 
@@ -61,7 +62,7 @@ function page(site) {
   return `<!DOCTYPE html>
 <html lang="az"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><title>${esc(site.name)} — chatbot quraşdırma təlimatı</title>
-<link rel="stylesheet" href="/static/install/install.css"></head>
+<link rel="stylesheet" href="/static/install/install.css?v=${version('install/install.css')}"></head>
 <body><main>
 <header><div class="logo">💬</div><div><h1>${esc(site.name)}</h1><p class="sub">Chatbot quraşdırma təlimatı · bot: <b>${esc(bot)}</b></p></div></header>
 
@@ -123,7 +124,7 @@ SecureChatbot.push(['open']);`, 'c-api')}
   <p class="hint">Məxfilik: sayt yalnız "mesaj göndərildi / müraciət yaradıldı" hadisəsini görür — yazışmanın mətni sayta ötürülmür.</p>
 </section>
 <footer>Sualınız olsa, bu təlimatı sizə göndərən şəxslə əlaqə saxlayın.</footer>
-</main><script src="/static/install/install.js"></script></body></html>`;
+</main><script src="/static/install/install.js?v=${version('install/install.js')}"></script></body></html>`;
 }
 
 router.get('/install/:pk', limiter, async (req, res) => {

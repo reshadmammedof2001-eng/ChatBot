@@ -10,7 +10,8 @@ const { signToken, verifyToken, originAllowed, normalizeOrigin, randomToken, ipH
 
 const router = asyncRouter(express.Router());
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'web');
-const EMBED_TEMPLATE = fs.readFileSync(path.join(PUBLIC_DIR, 'embed', 'embed.html'), 'utf8');
+const { stamp } = require('../assets');
+const EMBED_TEMPLATE = stamp(fs.readFileSync(path.join(PUBLIC_DIR, 'embed', 'embed.html'), 'utf8'), '/static/embed/', 'embed');
 
 function escapeHtmlAttr(s) {
   return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
