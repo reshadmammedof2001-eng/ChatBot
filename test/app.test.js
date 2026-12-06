@@ -17,6 +17,7 @@ process.env.SESSION_SECRET = 'test-secret-'.padEnd(48, 'x');
 process.env.DATABASE_PATH = path.join(tmp, 'test.db');
 process.env.OPENAI_API_KEY = 'sk-test-dummy';
 process.env.OPENAI_BASE_URL = `http://127.0.0.1:${MOCK_PORT}/v1`;
+process.env.OPENAI_MODERATION_MODEL = 'omni-moderation-latest'; // mock serves /moderations
 process.env.WIDGET_RATE_PER_MIN = '1000';
 process.env.WIDGET_RATE_PER_MIN_CONVERSATION = '12';
 process.env.SETUP_TOKEN = 'setup-token-for-tests-0123456789';
@@ -211,6 +212,20 @@ test('moderation flags harmful input without calling the chat model', async () =
   assert.match(az.json.reply, /cavab verə bilmərəm/);
   const afterN = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).length;
   assert.equal(afterN, before);
+});
+
+test('moderation is off for OpenAI-compatible providers unless a moderation model is set', () => {
+  const { execFileSync } = require('node:child_process');
+  const configPath = path.resolve(__dirname, '../src/config.js');
+  const probe = (extra) => {
+    const env = { ...process.env, ...extra };
+    for (const k of Object.keys(extra)) if (extra[k] === undefined) delete env[k];
+    // Fresh process (config is read once at require time); cwd=tmp so no .env is picked up.
+    return execFileSync(process.execPath, ['-e', `process.stdout.write(String(require(${JSON.stringify(configPath)}).config.openai.moderationEnabled))`], { env, cwd: tmp }).toString();
+  };
+  assert.equal(probe({ OPENAI_BASE_URL: undefined, OPENAI_MODERATION_MODEL: undefined }), 'true');
+  assert.equal(probe({ OPENAI_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/openai/', OPENAI_MODERATION_MODEL: undefined }), 'false');
+  assert.equal(probe({ OPENAI_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/openai/', OPENAI_MODERATION_MODEL: 'omni-moderation-latest' }), 'true');
 });
 
 test('input validation: oversized and non-string messages', async () => {

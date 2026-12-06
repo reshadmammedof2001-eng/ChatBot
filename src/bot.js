@@ -150,6 +150,7 @@ async function saveMessage(conversationId, role, content) {
 
 // --- Moderation (fail-open on API errors so the bot stays available) ---
 async function isFlagged(text) {
+  if (!config.openai.moderationEnabled) return false;
   try {
     const r = await openai().moderations.create({ model: config.openai.moderationModel, input: text });
     return !!r.results?.[0]?.flagged;

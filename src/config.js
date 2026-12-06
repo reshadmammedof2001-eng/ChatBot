@@ -48,6 +48,9 @@ const config = {
     model: env.OPENAI_MODEL || 'gpt-4o-mini',
     moderationModel: env.OPENAI_MODERATION_MODEL || 'omni-moderation-latest',
     baseURL: env.OPENAI_BASE_URL || undefined,
+    // Moderation needs OpenAI's /moderations endpoint. OpenAI-compatible providers (e.g. Gemini)
+    // don't have it, so it is only on for the default OpenAI API or when a model is set explicitly.
+    moderationEnabled: !env.OPENAI_BASE_URL || !!env.OPENAI_MODERATION_MODEL,
   },
 
   telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
