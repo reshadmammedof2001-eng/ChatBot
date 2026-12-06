@@ -7,12 +7,6 @@ const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_CHARS = 200_000;
 const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|ico|zip|rar|7z|mp[34]|avi|mov|webm|docx?|xlsx?|pptx?|css|js|json|xml|woff2?|ttf)(\?|$)/i;
 
-function withTimeout(promise, ms) {
-  let t;
-  return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('Vaxt bitdi (timeout)')), ms); })])
-    .finally(() => clearTimeout(t));
-}
-
 async function readCapped(res) {
   const reader = res.body.getReader();
   const chunks = [];
@@ -27,14 +21,27 @@ async function readCapped(res) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// One AbortSignal covers the whole page: connect, headers, redirects AND the body read,
+// so a slow server cannot keep the request (and the serverless function) open past the deadline.
 async function fetchPage(rawUrl, timeoutMs = 10_000) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    return await fetchPageInner(rawUrl, signal);
+  } catch (e) {
+    if (signal.aborted) throw new Error('Vaxt bitdi (timeout)');
+    throw e;
+  }
+}
+
+async function fetchPageInner(rawUrl, signal) {
   let url = rawUrl;
   for (let hop = 0; hop < 5; hop++) {
     const u = await assertPublicHttpsUrl(url, 'Sayt ünvanı');
-    const res = await withTimeout(safeFetch(u.href, {
+    const res = await safeFetch(u.href, {
       redirect: 'manual',
+      signal,
       headers: { 'user-agent': 'SecureChatbot-Importer/1.0 (+knowledge import)', accept: 'text/html,text/plain;q=0.9' },
-    }), timeoutMs);
+    });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       await res.body?.cancel().catch(() => {});

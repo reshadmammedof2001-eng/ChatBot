@@ -3,7 +3,8 @@
 function cell(v) {
   if (v === null || v === undefined) return '';
   let s = String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  // Plain phone numbers / numbers (+994 50 123 45 67, -5) are not formulas; keep them readable.
+  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d][\d\s().-]*$/.test(s)) s = "'" + s;
   return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 function toCsv(rows, columns) {

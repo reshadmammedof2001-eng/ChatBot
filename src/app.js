@@ -53,7 +53,7 @@ function createApp() {
   app.use('/api/widget', express.json({ limit: '16kb', strict: true }));
   app.use('/', require('./routes/widget'));
   app.use('/api/v1', express.json({ limit: '32kb', strict: true }), require('./routes/api'));
-  app.use('/admin/api', express.json({ limit: '1mb', strict: true }), require('./routes/admin'));
+  app.use('/admin/api', express.json({ limit: '3mb', strict: true }), require('./routes/admin'));
 
   const staticOpts = { index: 'index.html', dotfiles: 'deny', maxAge: config.isProd ? '1h' : 0 };
   app.use('/admin', express.static(path.join(__dirname, '..', 'web', 'admin'), staticOpts));

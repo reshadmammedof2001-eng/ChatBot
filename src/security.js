@@ -187,7 +187,7 @@ function safeLookup(hostname, options, callback) {
 let safeDispatcher;
 function safeFetch(url, init = {}) {
   const { Agent, fetch: ufetch } = require('undici');
-  if (!safeDispatcher) safeDispatcher = new Agent({ connect: { lookup: safeLookup, timeout: 5000 } });
+  if (!safeDispatcher) safeDispatcher = new Agent({ connect: { lookup: safeLookup, timeout: 5000 }, headersTimeout: 15_000, bodyTimeout: 15_000 });
   // Redirects are never followed automatically: a caller that wants them uses 'manual' and re-validates each hop.
   return ufetch(url, { ...init, redirect: init.redirect === 'manual' ? 'manual' : 'error', dispatcher: safeDispatcher });
 }

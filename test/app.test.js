@@ -699,7 +699,10 @@ test('2FA login flow: setup, enable, code required, wrong code counted, disable'
   const email = 'twofa@example.com', password = 'TwoFactorPass123';
   await db.run('INSERT INTO admins (email, pass_hash, created_at) VALUES (?, ?, ?)', email, hashPassword(password), db.now());
   const s = await login({ email, password });
-  const setup = await req('POST', '/admin/api/2fa/setup', { headers: adminHeaders(s), cookie: s.cookie });
+  const noPw = await req('POST', '/admin/api/2fa/setup', { headers: adminHeaders(s), cookie: s.cookie });
+  assert.equal(noPw.status, 400); // current password required
+  await freshLimits();
+  const setup = await req('POST', '/admin/api/2fa/setup', { headers: adminHeaders(s), cookie: s.cookie, body: { password } });
   assert.equal(setup.status, 200);
   const secret = setup.json.secret.replace(/\s/g, '');
   assert.match(setup.json.uri, /^otpauth:\/\/totp\//);
@@ -747,6 +750,17 @@ test('team & roles: members share the owner\'s sites; editor/viewer permissions 
   assert.ok(edSites.json.sites.some((x) => x.id === v2.site.id));
   const put = await req('PUT', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(ed), cookie: ed.cookie, body: { business_info: 'Redaktor yazdı' } });
   assert.equal(put.status, 200, put.text);
+  // editors cannot redirect notifications / webhook, change origins, active or the limit
+  const curSite = (await req('GET', `/admin/api/sites/${v2.site.id}`, { cookie: ed.cookie })).json.site;
+  const sameAll = await req('PUT', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(ed), cookie: ed.cookie, body: { allowed_origins: curSite.allowed_origins, active: curSite.active, daily_token_limit: curSite.daily_token_limit, settings: { botName: 'Ed bot', webhookSecret: '••••••', notifyEmail: curSite.settings.notifyEmail || '' } } });
+  assert.equal(sameAll.status, 200, sameAll.text); // unchanged owner fields are accepted
+  for (const body of [{ settings: { notifyEmail: 'evil@example.com' } }, { settings: { webhookUrl: 'https://evil.example.com/h' } }, { allowed_origins: ['https://evil.example.com'] }, { active: !curSite.active }, { daily_token_limit: 9_000_000 }]) {
+    const r = await req('PUT', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(ed), cookie: ed.cookie, body });
+    assert.equal(r.status, 403, JSON.stringify(body));
+  }
+  const tg = await req('GET', `/admin/api/sites/${v2.site.id}/telegram/chats`, { cookie: ed.cookie });
+  assert.equal(tg.status, 403);
+  assert.equal((await req('GET', `/admin/api/sites/${v2.site.id}/tickets/abc`, { cookie: ed.cookie })).status, 404);
   const rot = await req('POST', `/admin/api/sites/${v2.site.id}/rotate-secret`, { headers: adminHeaders(ed), cookie: ed.cookie });
   assert.equal(rot.status, 403);
   const delSite = await req('DELETE', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(ed), cookie: ed.cookie });

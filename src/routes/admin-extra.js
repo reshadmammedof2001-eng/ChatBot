@@ -11,7 +11,7 @@ const totp = require('../totp');
 const { toCsv } = require('../csv');
 const { importSite } = require('../importer');
 const { sendEmail, telegramApi } = require('../notify');
-const { cleanText, verifyPassword, hashPassword, passwordProblems, randomToken } = require('../security');
+const { cleanText, verifyPassword, hashPassword, passwordProblems, randomToken, hmac } = require('../security');
 
 const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 const CID_RE = /^[A-Za-z0-9:_-]{1,120}$/;
@@ -72,20 +72,35 @@ function idList(raw, kind) {
   return [...new Set(out)];
 }
 
-module.exports = function mount(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES }) {
+// Non-numeric ids would make Postgres throw (bigint); map them to an id that matches nothing.
+const idParam = (v) => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
+
+module.exports = function mount(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES, failKey, isLocked, recordFailure }) {
+  // Password / code checks done with an existing session share the per-account 2FA failure counter,
+  // so a stolen session cookie cannot be used to guess the password or the code.
+  async function guardLocked(req, res) {
+    if (await isLocked([failKey('totp', req.admin.id)])) { res.status(429).json({ error: 'Çox yanlış cəhd. 1 saat sonra yenidən yoxlayın.' }); return true; }
+    return false;
+  }
+  const fail = (req) => recordFailure([failKey('totp', req.admin.id)]);
   const importLimiter = rateLimit({ name: 'adm-import', windowMs: 10 * 60_000, limit: 15, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Çox idxal sorğusu. 10 dəqiqə sonra yenidən cəhd edin.' } });
   const testChatLimiter = rateLimit({ name: 'adm-testchat', windowMs: 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Çox sürətli. Bir az gözləyin.' } });
 
   // ---------- platform status (notifications, AI provider, daily AI usage) ----------
   router.get('/status', requireAdmin, async (req, res) => {
-    const ai = (await db.one('SELECT calls, tokens FROM ai_usage WHERE day = ?', sites.today())) || { calls: 0, tokens: 0 };
+    // Global AI usage is shown only when this is the only account on the platform; otherwise the
+    // account sees its own usage (requests/tokens of its sites), not other tenants' activity.
+    const accounts = (await db.one('SELECT COUNT(*) AS n FROM admins WHERE account_id IS NULL')).n;
+    const ai = accounts <= 1
+      ? ((await db.one('SELECT calls, tokens FROM ai_usage WHERE day = ?', sites.today())) || { calls: 0, tokens: 0 })
+      : await db.one('SELECT COALESCE(SUM(u.requests), 0) AS calls, COALESCE(SUM(u.tokens), 0) AS tokens FROM usage u JOIN sites s ON s.id = u.site_id WHERE s.admin_id = ? AND u.day = ?', req.admin.acct, sites.today());
     const base = String(config.openai.baseURL || '');
     res.json({
       role: req.admin.role, email: req.admin.email, totp: req.admin.totp,
       telegram: !!config.telegramBotToken, smtp: !!config.smtp.host,
       provider: /googleapis|gemini/i.test(base) ? 'Gemini' : base ? 'OpenAI-compatible' : 'OpenAI',
       model: config.openai.model, moderation: config.openai.moderationEnabled,
-      ai: { calls: ai.calls, tokens: ai.tokens, dailyLimit: config.aiDailyCallLimit },
+      ai: { calls: Number(ai.calls), tokens: Number(ai.tokens), dailyLimit: accounts <= 1 ? config.aiDailyCallLimit : 0 },
     });
   });
 
@@ -97,21 +112,31 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
       res.json({ configured: true, username: me.username });
     } catch (e) { res.json({ configured: true, error: e.message }); }
   });
-  router.get('/telegram/chats', requireAdmin, role('editor'), async (req, res) => {
+  // Pairing: the platform bot is shared by all accounts, so only chats that sent THIS site's code are shown.
+  const pairCode = (site) => 'p' + hmac('tg-pair:' + site.id, 'telegram').replace(/[^A-Za-z0-9]/g, '').slice(0, 10);
+  router.get('/sites/:id/telegram/chats', requireAdmin, role('owner'), async (req, res) => {
+    const site = await siteParam(req, res); if (!site) return;
+    const code = pairCode(site);
     try {
-      const updates = await telegramApi('getUpdates', { limit: 100, timeout: 0, allowed_updates: ['message', 'channel_post', 'my_chat_member'] });
+      const updates = await telegramApi('getUpdates', { limit: 100, timeout: 0, allowed_updates: ['message', 'channel_post'] });
       const chats = new Map();
       for (const u of updates || []) {
-        const c = (u.message || u.channel_post || u.my_chat_member || {}).chat;
-        if (c && c.id) chats.set(c.id, { id: String(c.id), type: c.type, name: cleanText(c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username || '', 100) });
+        const m = u.message || u.channel_post || {};
+        const c = m.chat;
+        if (c && c.id && typeof m.text === 'string' && m.text.includes(code)) {
+          chats.set(c.id, { id: String(c.id), type: c.type, name: cleanText(c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username || '', 100) });
+        }
       }
-      res.json({ chats: [...chats.values()].reverse() });
-    } catch (e) { res.status(400).json({ error: e.message }); }
+      res.json({ code, chats: [...chats.values()].reverse() });
+    } catch (e) { res.status(400).json({ error: e.message, code }); }
   });
 
   // ---------- two-factor authentication (TOTP) ----------
   router.post('/2fa/setup', requireAdmin, async (req, res) => {
     if (req.admin.totp) return res.status(400).json({ error: 'İki mərhələli giriş artıq aktivdir' });
+    if (await guardLocked(req, res)) return;
+    const pw = await db.one('SELECT pass_hash FROM admins WHERE id = ?', req.admin.id);
+    if (!verifyPassword(String(req.body?.password || '').slice(0, 256), pw.pass_hash)) { await fail(req); return res.status(400).json({ error: 'Cari şifrə yanlışdır' }); }
     const secret = totp.newSecret();
     await db.run('UPDATE admins SET totp_secret = ? WHERE id = ?', totp.encrypt(secret), req.admin.id);
     res.json({ secret: secret.replace(/(.{4})/g, '$1 ').trim(), uri: totp.otpauthUri(secret, req.admin.email) });
@@ -131,10 +156,11 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
   router.post('/2fa/disable', requireAdmin, async (req, res) => {
     const row = await db.one('SELECT pass_hash, totp_secret, totp_last, totp_enabled FROM admins WHERE id = ?', req.admin.id);
     if (!row.totp_enabled) return res.status(400).json({ error: 'İki mərhələli giriş aktiv deyil' });
-    if (!verifyPassword(String(req.body?.password || '').slice(0, 256), row.pass_hash)) return res.status(400).json({ error: 'Şifrə yanlışdır' });
+    if (await guardLocked(req, res)) return;
+    if (!verifyPassword(String(req.body?.password || '').slice(0, 256), row.pass_hash)) { await fail(req); return res.status(400).json({ error: 'Şifrə yanlışdır' }); }
     let ctr = 0;
     try { ctr = totp.verify(totp.decrypt(row.totp_secret), req.body?.code, row.totp_last); } catch { ctr = 0; }
-    if (!ctr) return res.status(400).json({ error: 'Kod yanlışdır' });
+    if (!ctr) { await fail(req); return res.status(400).json({ error: 'Kod yanlışdır' }); }
     await db.run('UPDATE admins SET totp_enabled = 0, totp_secret = NULL, totp_last = ? WHERE id = ?', ctr, req.admin.id);
     await audit(req, '2fa_disabled');
     res.json({ ok: true });
@@ -155,7 +181,7 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     if (probs.length) return res.status(400).json({ error: probs.join(' ') });
     const n = (await db.one('SELECT COUNT(*) AS n FROM admins WHERE account_id = ?', req.admin.acct)).n;
     if (n >= 20) return res.status(400).json({ error: 'Maksimum 20 komanda üzvü' });
-    if (await db.one('SELECT id FROM admins WHERE email = ?', email)) return res.status(400).json({ error: 'Bu e-poçtla hesab artıq var' });
+    if (await db.one('SELECT id FROM admins WHERE email = ?', email)) return res.status(400).json({ error: 'Bu e-poçtla üzv əlavə etmək mümkün olmadı' });
     const ins = await db.run('INSERT INTO admins (email, pass_hash, created_at, account_id, role) VALUES (?, ?, ?, ?, ?) RETURNING id', email, hashPassword(password), db.now(), req.admin.acct, r);
     await audit(req, 'team_added', `${email} (${r})`);
     res.status(201).json({ id: Number(ins.rows[0].id) });
@@ -194,7 +220,7 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
   });
 
   async function ticketParam(req, res, site) {
-    const t = await db.one('SELECT * FROM tickets WHERE id = ? AND site_id = ?', Number(req.params.tid), site.id);
+    const t = await db.one('SELECT * FROM tickets WHERE id = ? AND site_id = ?', idParam(req.params.tid), site.id);
     if (!t) res.status(404).json({ error: 'Bilet tapılmadı' });
     return t;
   }
@@ -216,14 +242,14 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     const sets = [], vals = [];
     if (status !== undefined) { sets.push('status = ?'); vals.push(status); }
     if (archived !== undefined) { sets.push('archived = ?'); vals.push(archived ? 1 : 0); }
-    const r = await db.run(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ? AND site_id = ?`, ...vals, Number(req.params.tid), site.id);
+    const r = await db.run(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ? AND site_id = ?`, ...vals, idParam(req.params.tid), site.id);
     if (!r.changes) return res.status(404).json({ error: 'Bilet tapılmadı' });
     res.json({ ok: true });
   });
 
   router.delete('/sites/:id/tickets/:tid', requireAdmin, role('owner'), async (req, res) => {
     const site = await siteParam(req, res); if (!site) return;
-    const r = await db.run('DELETE FROM tickets WHERE id = ? AND site_id = ?', Number(req.params.tid), site.id);
+    const r = await db.run('DELETE FROM tickets WHERE id = ? AND site_id = ?', idParam(req.params.tid), site.id);
     if (!r.changes) return res.status(404).json({ error: 'Bilet tapılmadı' });
     await audit(req, 'ticket_deleted', `${site.id}#${req.params.tid}`);
     res.json({ ok: true });
@@ -349,13 +375,13 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
   });
   router.patch('/sites/:id/unanswered/:uid', requireAdmin, role('editor'), async (req, res) => {
     const site = await siteParam(req, res); if (!site) return;
-    const r = await db.run('UPDATE unanswered SET resolved = ? WHERE id = ? AND site_id = ?', req.body?.resolved ? 1 : 0, Number(req.params.uid), site.id);
+    const r = await db.run('UPDATE unanswered SET resolved = ? WHERE id = ? AND site_id = ?', req.body?.resolved ? 1 : 0, idParam(req.params.uid), site.id);
     if (!r.changes) return res.status(404).json({ error: 'Tapılmadı' });
     res.json({ ok: true });
   });
   router.delete('/sites/:id/unanswered/:uid', requireAdmin, role('editor'), async (req, res) => {
     const site = await siteParam(req, res); if (!site) return;
-    const r = await db.run('DELETE FROM unanswered WHERE id = ? AND site_id = ?', Number(req.params.uid), site.id);
+    const r = await db.run('DELETE FROM unanswered WHERE id = ? AND site_id = ?', idParam(req.params.uid), site.id);
     if (!r.changes) return res.status(404).json({ error: 'Tapılmadı' });
     res.json({ ok: true });
   });
@@ -369,7 +395,7 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     const convs = await db.all("SELECT created_at, lang, channel FROM conversations WHERE site_id = ? AND created_at >= ? AND channel != 'test' LIMIT 50000", site.id, since);
     const msgs = await db.all(`SELECT m.content, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id
       WHERE c.site_id = ? AND c.channel != 'test' AND m.role = 'user' AND m.created_at >= ? ORDER BY m.id DESC LIMIT 20000`, site.id, since);
-    const tickets = await db.all('SELECT created_at, status, category FROM tickets WHERE site_id = ? AND created_at >= ?', site.id, since);
+    const tickets = await db.all("SELECT t.created_at, t.status, t.category FROM tickets t LEFT JOIN conversations c ON c.id = t.conversation_id WHERE t.site_id = ? AND t.created_at >= ? AND COALESCE(c.channel, '') != 'test'", site.id, since);
     const usage = await db.all('SELECT day, tokens, requests FROM usage WHERE site_id = ? AND day >= ?', site.id, dayKey(since));
     const unanswered = (await db.one('SELECT COUNT(*) AS n FROM unanswered WHERE site_id = ? AND resolved = 0', site.id)).n;
     const openTickets = (await db.one("SELECT COUNT(*) AS n FROM tickets WHERE site_id = ? AND status = 'open' AND archived = 0", site.id)).n;

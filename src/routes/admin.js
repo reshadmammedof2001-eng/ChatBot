@@ -48,12 +48,14 @@ async function isLocked(keys) {
 }
 // Thresholds: per IP+email 5 tries, per IP 10 tries, per email (any IP) 50 tries with a short lock.
 // Locking per IP+email means a stranger cannot lock the real admin out from another network.
-const THRESH = { ipEmail: [5, 60], ip: [10, 60], email: [50, 5] };
+// totp: per account, only reachable with the correct password: 10 wrong codes in an hour → 60 min lock.
+const THRESH = { ipEmail: [5, 60], ip: [10, 60], email: [50, 5], totp: [10, 60, 60] };
 async function recordFailure(keys) {
   const t = db.now();
-  const windowStart = t - 15 * 60;
   for (const k of keys) {
-    const [limit, maxMin] = THRESH[k.split(':')[0]] || [5, 60];
+    const kind = k.split(':')[0];
+    const [limit, maxMin, windowMin = 15] = THRESH[kind] || [5, 60];
+    const windowStart = t - windowMin * 60;
     const r = await db.run(`INSERT INTO login_failures (key, n, first_at, until_at) VALUES (?, 1, ?, 0)
       ON CONFLICT (key) DO UPDATE SET
         n = CASE WHEN login_failures.first_at < ? THEN 1 ELSE login_failures.n + 1 END,
@@ -61,7 +63,7 @@ async function recordFailure(keys) {
       RETURNING n`, k, t, windowStart, windowStart, t);
     const n = Number(r.rows[0].n);
     if (n >= limit) {
-      const minutes = Math.min(maxMin, 2 ** Math.min(n - limit, 10));
+      const minutes = kind === 'totp' ? maxMin : Math.min(maxMin, 2 ** Math.min(n - limit, 10));
       await db.run('UPDATE login_failures SET until_at = ? WHERE key = ?', t + minutes * 60, k);
     }
   }
@@ -177,12 +179,14 @@ router.post('/login', loginLimiter, async (req, res) => {
   if (admin.totp_enabled) {
     const code = typeof req.body?.code === 'string' ? req.body.code.slice(0, 12) : '';
     if (!code) return res.status(401).json({ error: 'Autentifikator tətbiqindəki 6 rəqəmli kodu daxil edin', need2fa: true });
+    const totpKey = failKey('totp', admin.id);
+    if (await isLocked([totpKey])) return res.status(429).json({ error: 'Çox yanlış kod. 1 saat sonra yenidən yoxlayın.', need2fa: true });
     let ctr = 0;
     try { ctr = totp.verify(totp.decrypt(admin.totp_secret), code, admin.totp_last); } catch { ctr = 0; }
     // Atomic: the same code cannot be used twice, even by two parallel requests.
     const used = ctr ? await db.run('UPDATE admins SET totp_last = ? WHERE id = ? AND totp_last < ?', ctr, admin.id, ctr) : { changes: 0 };
     if (!used.changes) {
-      await recordFailure(keys);
+      await recordFailure([...keys, totpKey]);
       await audit(req, 'login_2fa_failed', email);
       return res.status(401).json({ error: 'İki mərhələli kod yanlışdır', need2fa: true });
     }
@@ -320,9 +324,23 @@ router.get('/sites/:id', requireAdmin, async (req, res) => {
   res.json({ site: { ...sites.adminView(site), usage_today: await sites.usageToday(site.id) } });
 });
 
+const OWNER_SETTINGS = ['notifyTelegramChatId', 'notifyEmail', 'webhookUrl', 'webhookSecret'];
 router.put('/sites/:id', requireAdmin, role('editor'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
   const { errors, out } = validateSiteInput(req.body || {}, site);
+  if (errors.length) return res.status(400).json({ error: errors.join('; ') });
+  // Editors may change content only. Where data goes (notifications, webhook), who may embed the widget,
+  // on/off and the cost limit are owner-only. Unchanged values (the form sends everything) are fine.
+  if (ROLES[req.admin.role] < ROLES.owner) {
+    const changed = [];
+    if (out.allowed_origins !== undefined && out.allowed_origins !== JSON.stringify(site.allowed_origins)) changed.push('icazəli domenlər');
+    if (out.active !== undefined && !!out.active !== !!site.active) changed.push('aktiv');
+    if (out.daily_token_limit !== undefined && out.daily_token_limit !== site.daily_token_limit) changed.push('token limiti');
+    if (out.settings) for (const k of OWNER_SETTINGS) {
+      if ((out.settings[k] || '') !== (site.settings[k] || '')) changed.push(k);
+    }
+    if (changed.length) return res.status(403).json({ error: 'Bu sahələri yalnız sahib (owner) dəyişə bilər: ' + changed.join(', ') });
+  }
   if (out.settings?.webhookUrl && out.settings.webhookUrl !== site.settings.webhookUrl) {
     try { await assertPublicHttpsUrl(out.settings.webhookUrl); } catch (e) { errors.push(e.message); }
   }
@@ -371,6 +389,6 @@ router.post('/sites/:id/test-notify', requireAdmin, role('editor'), async (req, 
   res.json({ results });
 });
 
-require('./admin-extra')(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES });
+require('./admin-extra')(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES, failKey, isLocked, recordFailure });
 
 module.exports = router;

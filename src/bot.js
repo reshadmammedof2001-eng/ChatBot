@@ -177,6 +177,9 @@ async function logUnanswered(site, conversationId, question) {
   if (!q) return false;
   const n = (await db.one('SELECT COUNT(*) AS n FROM unanswered WHERE conversation_id = ?', conversationId)).n;
   if (n >= 5) return false;
+  // Per-site cap so visitors cannot flood the owner's list.
+  const recent = (await db.one('SELECT COUNT(*) AS n FROM unanswered WHERE site_id = ? AND created_at > ?', site.id, db.now() - 3600)).n;
+  if (recent >= 30) return false;
   const dup = await db.one('SELECT id FROM unanswered WHERE conversation_id = ? AND question = ?', conversationId, q);
   if (dup) return false;
   await db.run('INSERT INTO unanswered (site_id, conversation_id, question, created_at) VALUES (?, ?, ?, ?)', site.id, conversationId, q, db.now());
@@ -218,11 +221,14 @@ async function runTool(name, rawArgs, ctx) {
 
   if (name === 'report_unanswered') {
     ctx.unansweredLogged = true;
+    if (ctx.test) return { ok: true };
     await logUnanswered(ctx.site, ctx.conversationId, args.question || ctx.text);
     return { ok: true };
   }
 
   if (name === 'notify_owner') {
+    // Admin "test the bot" chats never create real tickets or send real notifications.
+    if (ctx.test) return { ok: true, test: true, message: '(Test rejimi) Real bilet yaradılmadı, sahibə bildiriş göndərilmədi. Müştəriyə sahibin xəbərdar ediləcəyini deyin.' };
     if (!(await ticketAllowed(ctx.site, ctx.conversationId, ctx.ipHash))) {
       return { ok: false, message: i18n.t('ticket_exists', ctx.lang) };
     }
@@ -244,6 +250,16 @@ async function runTool(name, rawArgs, ctx) {
   }
 
   return { error: 'unknown tool' };
+}
+
+// Rough check that the question is covered by business info (always in the prompt, but not indexed).
+function mentionedIn(info, text) {
+  if (!info) return false;
+  const hay = String(info).toLocaleLowerCase();
+  const words = [...new Set((String(text).toLocaleLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || []))];
+  let hits = 0;
+  for (const w of words) if (hay.includes(w.slice(0, Math.max(4, w.length - 2)))) hits++;
+  return hits >= 2 || (words.length === 1 && hits === 1);
 }
 
 function looksLikeQuestion(text) {
@@ -292,7 +308,7 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
   ];
   await saveMessage(conv.id, 'user', text, lang);
 
-  const ctx = { site, conversationId: conv.id, index, ticketId: null, ipHash: meta?.ipHash || null, lang, text, found: knowledge.search(index, text, 1).length > 0 };
+  const ctx = { site, conversationId: conv.id, index, ticketId: null, ipHash: meta?.ipHash || null, lang, text, test: channel === 'test', found: knowledge.search(index, text, 1).length > 0 || mentionedIn(site.business_info, text) };
   let totalTokens = 0;
   let reply = '';
 
@@ -335,7 +351,7 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
   }
   await saveMessage(conv.id, 'assistant', reply);
   // Nothing in the knowledge base matched a real question and the model did not report it: log it anyway.
-  if (!ctx.found && !ctx.unansweredLogged && looksLikeQuestion(text)) {
+  if (!ctx.test && !ctx.found && !ctx.unansweredLogged && looksLikeQuestion(text)) {
     await logUnanswered(site, conv.id, text).catch(() => {});
   }
   return { reply, conversationId: conv.id, ticketId: ctx.ticketId || undefined, lang };

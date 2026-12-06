@@ -172,7 +172,7 @@
         can('owner') ? h('button', { class: 'link', onclick: renderTeam }, '👥 Komanda') : null,
         h('button', { class: 'link', onclick: renderSecurity }, '🔐 Təhlükəsizlik'),
         h('button', { class: 'link', onclick: function () {
-          api('POST', '/logout').finally(function () { state.csrf = null; renderLogin(); });
+          api('POST', '/logout').catch(function () {}).finally(function () { state.csrf = null; renderLogin(); });
         } }, 'Çıxış')));
   }
   function page(cards) { mount(h('div', null, topbar(), h('div', { class: 'wrap' }, cards))); }
@@ -207,10 +207,12 @@
             } }, '2FA-nı söndür'))));
         return;
       }
+      var setupPw = h('input', { type: 'password', autocomplete: 'current-password' });
       put(tfa, h('h2', null, '📱 İki mərhələli giriş (2FA)'),
         h('p', null, 'Şifrəniz oğurlansa belə, telefonunuz olmadan heç kim panelə girə bilməz. Google Authenticator, Microsoft Authenticator və ya Authy tətbiqi lazımdır.'),
+        h('label', null, 'Cari şifrə'), setupPw,
         h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
-          api('POST', '/2fa/setup').then(function (d) {
+          api('POST', '/2fa/setup', { password: setupPw.value }).then(function (d) {
             var c = h('input', { type: 'text', inputmode: 'numeric', maxlength: '7', placeholder: '123456' });
             put(tfa, h('h2', null, '📱 2FA quraşdırılması'),
               h('ol', null,
@@ -301,7 +303,7 @@
   // ---------- Site detail ----------
   function openSite(id, newSecret) {
     api('GET', '/sites/' + id).then(function (d) {
-      if (!state.site || state.site.id !== d.site.id) { state.tf = { status: 'open' }; state.cf = {}; state.testCid = null; state.testLog = []; state.faqDraft = null; }
+      if (!state.site || state.site.id !== d.site.id) { state.tf = { status: 'open' }; state.cf = {}; state.testCid = null; state.testLog = []; state.faqDraft = null; state.faqResolve = []; }
       state.site = d.site; state.tab = newSecret ? 'install' : state.tab || 'settings'; renderSite(newSecret);
     }).catch(showErr);
   }
@@ -368,6 +370,8 @@
       whTo: h('input', { type: 'time', value: wh.to || '18:00' }),
       whMsg: h('input', { type: 'text', value: wh.offlineMessage || '', placeholder: 'məs. Hazırda iş saatı deyil. Nömrənizi qoyun, səhər sizə zəng edək.' }),
     };
+    // Owner-only fields (where data goes, who can embed, on/off, cost) are read-only for editors.
+    if (!can('owner')) ['origins', 'active', 'limit', 'tg', 'email', 'webhook', 'webhookSecret'].forEach(function (k) { f[k].disabled = true; f[k].title = 'Yalnız sahib dəyişə bilər'; });
     var dayBoxes = DAYS.map(function (d) { return h('input', { type: 'checkbox', checked: (wh.days || ['mon', 'tue', 'wed', 'thu', 'fri']).indexOf(d[0]) >= 0, 'data-day': d[0] }); });
     var wm = st.welcomeMessages || {};
     var wmInputs = {};
@@ -397,19 +401,23 @@
           h('li', null, 'Telegram-da @BotFather-ı açın, /newbot yazın, bota ad verin. BotFather sizə "token" verəcək (məs. 123456:ABC...).'),
           h('li', null, 'Vercel → layihə "secure-chatbot" → Settings → Environment Variables → Add: Key = TELEGRAM_BOT_TOKEN, Value = token. "Sensitive" seçin, Production + Preview.'),
           h('li', null, 'Deployments → son deploy → "Redeploy".'),
-          h('li', null, 'Telegram-da öz botunuzu tapın və ona /start yazın.'),
-          h('li', null, 'Bu səhifəyə qayıdın və "Chat ID-ni tap" düyməsini basın — ID avtomatik yazılacaq. Sonra "Yadda saxla" və "Test bildirişi göndər".')),
+          h('li', null, 'Telegram-da öz botunuzu tapın.'),
+          h('li', null, 'Bu səhifədə "Chat ID-ni tap" düyməsini basın, göstərilən "/start kod" mesajını bota göndərin və düyməni yenidən basın — ID avtomatik yazılacaq. Sonra "Yadda saxla" və "Test bildirişi göndər".')),
         h('p', { class: 'hint' }, 'Status: serverdə TELEGRAM_BOT_TOKEN hələ yoxdur.')));
     } else {
       var found = h('div');
       tgBox.appendChild(h('div', { class: 'okline' }, '✅ Telegram bot serverdə qoşulub. ', h('span', { class: 'tg-user' })));
       api('GET', '/telegram/info').then(function (d) {
         var el = tgBox.querySelector('.tg-user');
-        if (el) el.textContent = d.username ? 'Bot: @' + d.username + ' — ona Telegram-da /start yazın, sonra "Chat ID-ni tap".' : (d.error || '');
+        if (el) el.textContent = d.username ? 'Bot: @' + d.username + ' — "Chat ID-ni tap" basın — göstərilən kodu bota göndərin.' : (d.error || '');
       }).catch(function () {});
-      if (can('editor')) tgBox.appendChild(h('div', { class: 'actions' }, h('button', { onclick: function () {
-        api('GET', '/telegram/chats').then(function (d) {
-          if (!d.chats.length) { put(found, h('p', { class: 'hint' }, 'Heç bir mesaj tapılmadı. Botunuza Telegram-da /start yazın və yenidən basın.')); return; }
+      if (can('owner')) tgBox.appendChild(h('div', { class: 'actions' }, h('button', { onclick: function () {
+        api('GET', '/sites/' + s.id + '/telegram/chats').then(function (d) {
+          if (!d.chats.length) {
+            put(found, h('p', { class: 'hint' }, 'Təhlükəsizlik üçün: Telegram-da bota bu mesajı göndərin, sonra düyməni yenidən basın:'),
+              h('pre', { class: 'code' }, '/start ' + d.code));
+            return;
+          }
           put(found, h('p', { class: 'hint' }, 'Seçin:'), d.chats.map(function (c) {
             return h('button', { class: 'chip', onclick: function () { f.tg.value = c.id; flash(card, 'Chat ID yazıldı: ' + c.id + ' — indi "Yadda saxla" basın.', true); } }, (c.name || c.type) + ' (' + c.id + ')');
           }));
@@ -549,7 +557,12 @@
       listBox,
       h('div', { class: 'actions' }, saveBtn(function () {
         var clean = items.filter(function (it) { return it.q.trim() || it.a.trim(); });
-        save(card, { faq: clean }).then(function (ok) { if (ok) state.faqDraft = null; });
+        save(card, { faq: clean }).then(function (ok) {
+          if (!ok) return;
+          state.faqDraft = null;
+          (state.faqResolve || []).forEach(function (uid) { api('PATCH', '/sites/' + s.id + '/unanswered/' + uid, { resolved: true }).catch(function () {}); });
+          state.faqResolve = [];
+        });
       }, 'Yadda saxla (' + items.length + ')')));
     return card;
   }
@@ -767,7 +780,8 @@
                 h('button', { class: 'primary small', onclick: function () {
                   state.faqDraft = (state.faqDraft || (s.faq || []).map(function (f) { return { q: f.q, a: f.a }; }));
                   state.faqDraft.unshift({ q: u.question, a: '' });
-                  api('PATCH', '/sites/' + s.id + '/unanswered/' + u.id, { resolved: true }).catch(function () {});
+                  // Marked resolved only after the FAQ is actually saved.
+                  state.faqResolve = (state.faqResolve || []).concat([u.id]);
                   state.tab = 'faq'; renderSite();
                 } }, '➕ FAQ-a cavab yaz'),
                 h('button', { class: 'small', onclick: function () { api('PATCH', '/sites/' + s.id + '/unanswered/' + u.id, { resolved: !u.resolved }).then(load).catch(showErr); } }, u.resolved ? '↺' : '✔ Həll edildi'),
