@@ -24,7 +24,8 @@ function parseCookies(header) {
   const out = {};
   for (const part of String(header || '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* ignore malformed */ }
   }
   return out;
 }
@@ -45,13 +46,18 @@ function isLocked(keys) {
     return f && f.until > t;
   });
 }
+// Thresholds: per IP+email 5 tries, per IP 10 tries, per email (any IP) 50 tries with a short lock.
+// Locking per IP+email means a stranger cannot lock the real admin out from another network.
+const THRESH = { ipEmail: [5, 60], ip: [10, 60], email: [50, 5] };
 function recordFailure(keys) {
   const t = Date.now();
   for (const k of keys) {
+    const kind = k.split(':')[0];
+    const [limit, maxMin] = THRESH[kind] || [5, 60];
     const f = failures.get(k) || { n: 0, until: 0, first: t };
     if (t - f.first > 15 * 60_000) { f.n = 0; f.first = t; }
     f.n += 1;
-    if (f.n >= 5) f.until = t + Math.min(60, 2 ** (f.n - 5)) * 60_000; // 1,2,4…60 min
+    if (f.n >= limit) f.until = t + Math.min(maxMin, 2 ** (f.n - limit)) * 60_000;
     failures.set(k, f);
   }
 }
@@ -99,7 +105,7 @@ router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); }
 router.post('/login', loginLimiter, (req, res) => {
   const email = cleanText(req.body?.email, 254).toLowerCase();
   const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 256) : '';
-  const keys = [failKey('ip', req.ip), failKey('email', email)];
+  const keys = [failKey('ipEmail', req.ip + '|' + email), failKey('ip', req.ip), failKey('email', email)];
   if (isLocked(keys)) return res.status(429).json({ error: 'Çox uğursuz cəhd. Bir müddət sonra yenidən yoxlayın.' });
 
   const admin = db.get().prepare('SELECT * FROM admins WHERE email = ?').get(email);
@@ -109,7 +115,7 @@ router.post('/login', loginLimiter, (req, res) => {
     audit(req, 'login_failed', email);
     return res.status(401).json({ error: 'E-poçt və ya şifrə yanlışdır' });
   }
-  failures.delete(keys[0]); failures.delete(keys[1]);
+  failures.delete(keys[0]);
 
   const sid = randomToken(32);
   const csrf = randomToken(24);

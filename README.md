@@ -117,12 +117,15 @@ Cavab:
 | Prompt injection / sistem promptunun sızması | Sərt sistem qaydaları, bilik bazası və istifadəçi mətni "məlumat" kimi ayrılır, **canary** token ilə çıxış filtri, sirr/kart nömrəsi redaksiyası |
 | Başqa müştərilərin məlumatı | Bot alətləri yalnız cari saytın bilik bazasını oxuyur; söhbətlər sayt ID-si ilə izolyasiya olunub; admin yalnız öz saytlarını görür |
 | Zərərli məzmun | OpenAI Moderation API (söndürülə bilər) |
-| Xərc / DoS hücumu | IP və söhbət üzrə rate limit, mesaj uzunluğu limiti (2000), söhbət uzunluğu limiti, **gündəlik token limiti** hər sayt üçün, bilet/bildiriş spam limiti |
-| Admin panelə brute-force | scrypt şifrə hash-i, uğursuz cəhdlərdə artan bloklama, eyni cavab vaxtı (user enumeration yoxdur) |
+| Xərc / DoS hücumu | IP, söhbət və token yaradılması üzrə rate limit; mesaj (2000) və söhbət uzunluğu limiti; hər sayt üçün **gündəlik token limiti** (sorğudan əvvəl atomik rezerv olunur) + bütün platforma üçün `GLOBAL_DAILY_TOKEN_LIMIT`; bilet spam limiti (söhbət, IP və sayt üzrə) |
+| Admin panelə brute-force | scrypt şifrə hash-i, IP+e-poçt üzrə artan bloklama (yad şəxs sizi kənardan bloklaya bilməz), eyni cavab vaxtı (user enumeration yoxdur) |
+| Bildirişlər vasitəsilə fişinq | Ziyarətçi mətnindəki linklər silinir, bildiriş "yoxlanmamış" kimi işarələnir |
 | CSRF / sessiya oğurluğu | `HttpOnly` + `Secure` + `SameSite=Strict` `__Host-` cookie, CSRF token, Origin yoxlaması, sessiya DB-də hash kimi, server tərəfdə logout |
-| SSRF (webhook) | Yalnız `https://`, DNS həll edilib daxili/özəl IP-lər bloklanır, redirect qadağandır |
+| SSRF (webhook) | Yalnız `https://`; daxili/özəl IP-lər (IPv4, IPv6, IPv4-mapped, NAT64, 6to4 daxil) bloklanır; yoxlama **qoşulma anında** aparılır (DNS rebinding-ə qarşı); redirect qadağandır |
 | Clickjacking / digər | Helmet: HSTS, `X-Content-Type-Options`, `frame-ancestors 'none'` (admin), `Permissions-Policy` |
 | Fərdi məlumatlar | IP ünvanlar yalnız HMAC hash kimi; söhbətlər `RETENTION_DAYS` gündən sonra avtomatik silinir; audit log |
+
+**Məlum məhdudiyyət (bütün ictimai widget-lər üçün keçərlidir):** brauzerdə işləyən chat-i bot (skript) ilə avtomatlaşdırmaq tam qarşısıalınmaz deyil — Referer başlığı brauzerdən kənarda saxtalaşdırıla bilər. Buna görə xərc limitlər, rate-limit və token kvotaları ilə məhdudlaşdırılır. Sistem promptunda (biznes təsviri) gizli məlumat saxlamayın — onu ictimai məlumat kimi qəbul edin.
 
 **Tövsiyələr:** HTTPS məcburidir; `.env` faylını heç vaxt git-ə əlavə etməyin; OpenAI hesabınızda aylıq xərc limiti qoyun; DB faylının (`data/`) ehtiyat nüsxəsini alın.
 
@@ -134,7 +137,7 @@ Cavab:
 npm test
 ```
 
-Testlər saxta OpenAI serveri ilə işləyir (real açar lazım deyil) və bunları yoxlayır: admin auth, CSRF, tenant izolyasiyası, embed domen yoxlaması, token saxtalaşdırma, bilik bazası axtarışı, bilet yaradılması, sistem promptu sızması, moderasiya, SSRF, açar yenilənməsi, kvota, brute-force bloklama.
+29 test saxta OpenAI serveri ilə işləyir (real açar lazım deyil) və bunları yoxlayır: admin auth, CSRF, tenant izolyasiyası, embed domen yoxlaması, token saxtalaşdırma, bilik bazası axtarışı, bilet yaradılması, sistem promptu sızması, moderasiya, SSRF, açar yenilənməsi, kvota, brute-force bloklama.
 
 ## 📁 Struktur
 

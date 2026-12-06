@@ -27,7 +27,13 @@ function requireSecretKey(req, res, next) {
   next();
 }
 
-router.use(limiter, requireSecretKey);
+// Per-IP limit BEFORE auth so rotating fake keys cannot bypass limiting.
+const ipLimiter = rateLimit({
+  windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => 'ip:' + ipKeyGenerator(req.ip), message: { error: 'Rate limit exceeded' },
+});
+
+router.use(ipLimiter, limiter, requireSecretKey);
 
 /**
  * POST /api/v1/chat

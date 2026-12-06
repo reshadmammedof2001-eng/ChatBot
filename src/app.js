@@ -29,7 +29,12 @@ function createApp() {
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     strictTransportSecurity: config.isProd ? { maxAge: 31536000, includeSubDomains: true } : false,
   }));
+  let warnedProxy = false;
   app.use((req, res, next) => {
+    if (!warnedProxy && config.trustProxy === 0 && req.get('x-forwarded-for')) {
+      warnedProxy = true;
+      console.warn('⚠ X-Forwarded-For gəldi, amma TRUST_PROXY=0. Reverse proxy arxasındasınızsa TRUST_PROXY-ni proxy hop sayına bərabər edin, əks halda rate-limit bütün istifadəçiləri bir IP kimi sayacaq.');
+    }
     res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
     next();
   });

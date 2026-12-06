@@ -51,6 +51,8 @@ const config = {
   },
 
   retentionDays: int('RETENTION_DAYS', 90),
+  // Platform-wide daily token cap across all sites (0 = off). Protects your OpenAI bill.
+  globalDailyTokenLimit: int('GLOBAL_DAILY_TOKEN_LIMIT', 0),
 
   limits: {
     maxMessageChars: 2000,

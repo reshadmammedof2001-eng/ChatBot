@@ -266,3 +266,62 @@ test('brute-force lockout after repeated failures', async () => {
   const r = await req('POST', '/admin/api/login', { headers: { origin: BASE }, body: ADMIN2 });
   assert.equal(r.status, 429);
 });
+
+// ---------- Regression tests for the security audit findings ----------
+const security = require('../src/security');
+const notify = require('../src/notify');
+
+test('[audit #1] embed without Referer is refused; tokens without origin are rejected', async () => {
+  const r = await req('GET', `/embed/${ctx.site.public_key}`);
+  assert.equal(r.status, 403);
+  const forged = security.signToken({ s: ctx.site.id, c: `w${ctx.site.id}:abcdefgh12345678`, o: null, exp: Math.floor(Date.now() / 1000) + 600 });
+  const c = await req('POST', '/api/widget/chat', { headers: widgetHeaders({ authorization: 'Bearer ' + forged }), body: { message: 'Salam' } });
+  assert.equal(c.status, 403);
+});
+
+test('[audit #2] SSRF guard blocks IPv6-encoded internal addresses', () => {
+  for (const ip of ['::ffff:7f00:1', '::ffff:a9fe:a9fe', '::7f00:1', '64:ff9b::a9fe:a9fe', '2002:7f00:1::', 'fec0::1', '198.18.0.1', 'fe80::1', 'fd12::1', '::', '2001::1']) {
+    assert.equal(security.isPrivateIp(ip), true, ip);
+  }
+  for (const ip of ['8.8.8.8', '2606:4700:4700::1111', '::ffff:8.8.8.8']) assert.equal(security.isPrivateIp(ip), false, ip);
+});
+
+test('[audit #3] safeLookup rejects names resolving to loopback at connect time', async () => {
+  const err = await new Promise((resolve) => security.safeLookup('localhost', {}, (e) => resolve(e)));
+  assert.equal(err && err.code, 'EBLOCKED');
+});
+
+test('[audit #4] notification text defangs links and is labelled as unverified', () => {
+  const text = notify.formatText({ name: 'S' }, { id: 1, category: 'problem', urgency: 'high', summary: 'Pay at https://evil.example/pay or www.evil.az now', customer_contact: 'http://x.y' });
+  assert.doesNotMatch(text, /evil/);
+  assert.match(text, /yoxlanmayıb/);
+});
+
+test('[audit #9] "$" patterns in bot settings do not corrupt the embed page', async () => {
+  const u = await req('PUT', `/admin/api/sites/${ctx.site.id}`, { headers: adminHeaders(ctx.s1), cookie: ctx.s1.cookie, body: { settings: { welcomeMessage: "Salam $` $' $& test" } } });
+  assert.equal(u.status, 200, u.text);
+  const r = await req('GET', `/embed/${ctx.site.public_key}`, { headers: { referer: SITE_ORIGIN + '/' } });
+  assert.equal(r.status, 200);
+  assert.equal((r.text.match(/<html/g) || []).length, 1);
+  assert.match(r.text, /Salam \$` \$&#39; \$&amp; test/);
+});
+
+test('[audit #10] overly broad wildcard origins are rejected', () => {
+  assert.equal(security.validateAllowedOrigin('https://*.com'), null);
+  assert.equal(security.validateAllowedOrigin('https://*'), null);
+  assert.equal(security.validateAllowedOrigin('https://*.example.com'), 'https://*.example.com');
+});
+
+test('[audit #11] malformed cookie returns 401, not 500', async () => {
+  const r = await req('GET', '/admin/api/me', { cookie: 'sid=%E0%A4%A' });
+  assert.equal(r.status, 401);
+});
+
+test('[audit #5] token reservation cannot overshoot the daily limit under concurrency', () => {
+  const sitesMod = require('../src/sites');
+  const fake = { id: ctx.site.id, daily_token_limit: 10_000 };
+  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(fake.id);
+  let ok = 0;
+  for (let i = 0; i < 10; i++) if (sitesMod.reserveTokens(fake, 4000)) ok++;
+  assert.equal(ok, 2);
+});

@@ -1,5 +1,6 @@
 'use strict';
 const db = require('./db');
+const { config } = require('./config');
 
 const DEFAULT_SETTINGS = {
   botName: 'Köməkçi',
@@ -67,10 +68,29 @@ function usageToday(siteId) {
   return r || { tokens: 0, requests: 0 };
 }
 
+// Atomic (synchronous SQLite) reservation against the per-site and optional global daily cap.
+function reserveTokens(site, amount) {
+  const d = db.get();
+  const day = today();
+  d.prepare('INSERT OR IGNORE INTO usage (site_id, day, tokens, requests) VALUES (?, ?, 0, 0)').run(site.id, day);
+  const globalCap = config.globalDailyTokenLimit;
+  if (globalCap > 0) {
+    const total = d.prepare('SELECT COALESCE(SUM(tokens), 0) AS t FROM usage WHERE day = ?').get(day).t;
+    if (total + amount > globalCap) return false;
+  }
+  const r = d.prepare('UPDATE usage SET tokens = tokens + ?, requests = requests + 1 WHERE site_id = ? AND day = ? AND tokens + ? <= ?')
+    .run(amount, site.id, day, amount, site.daily_token_limit);
+  return r.changes === 1;
+}
+function settleTokens(siteId, reserved, actual) {
+  db.get().prepare('UPDATE usage SET tokens = MAX(0, tokens + ?) WHERE site_id = ? AND day = ?')
+    .run((actual | 0) - (reserved | 0), siteId, today());
+}
+
 function addUsage(siteId, tokens) {
   db.get().prepare(`INSERT INTO usage (site_id, day, tokens, requests) VALUES (?, ?, ?, 1)
     ON CONFLICT(site_id, day) DO UPDATE SET tokens = tokens + excluded.tokens, requests = requests + 1`)
     .run(siteId, today(), Math.max(0, tokens | 0));
 }
 
-module.exports = { DEFAULT_SETTINGS, COLOR_RE, parseSite, byPublicKey, bySecretHash, byId, publicConfig, adminView, usageToday, addUsage };
+module.exports = { DEFAULT_SETTINGS, COLOR_RE, parseSite, byPublicKey, bySecretHash, byId, publicConfig, adminView, usageToday, addUsage, reserveTokens, settleTokens };

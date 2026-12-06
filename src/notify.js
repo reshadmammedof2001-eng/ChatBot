@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { config } = require('./config');
-const { assertPublicHttpsUrl } = require('./security');
+const { assertPublicHttpsUrl, safeFetch } = require('./security');
 
 let transporter = null;
 function mailer() {
@@ -29,15 +29,22 @@ const CATEGORY_LABEL = {
   other: 'Digər',
 };
 
+function defang(text) {
+  return String(text || '')
+    .replace(/\b(?:https?|ftp):\/\/\S+/gi, '[link silindi]')
+    .replace(/\bwww\.\S+/gi, '[link silindi]');
+}
+
 function formatText(site, ticket) {
   return [
     `🔔 Yeni bildiriş — ${site.name}`,
+    '⚠️ Aşağıdakı mətn ziyarətçinin sözlərinə əsaslanır, yoxlanmayıb. Ödəniş/link tələblərinə etibar etməyin.',
     `Növ: ${CATEGORY_LABEL[ticket.category] || ticket.category}`,
     `Təcililik: ${URGENCY_LABEL[ticket.urgency] || ticket.urgency}`,
-    ticket.customer_name ? `Ad: ${ticket.customer_name}` : null,
-    ticket.customer_contact ? `Əlaqə: ${ticket.customer_contact}` : null,
+    ticket.customer_name ? `Ad: ${defang(ticket.customer_name)}` : null,
+    ticket.customer_contact ? `Əlaqə: ${defang(ticket.customer_contact)}` : null,
     '',
-    ticket.summary,
+    '« ' + defang(ticket.summary) + ' »',
     '',
     `Bilet #${ticket.id}`,
   ].filter((l) => l !== null).join('\n');
@@ -78,7 +85,7 @@ async function sendWebhook(url, secret, payload) {
   if (secret) {
     headers['x-chatbot-signature'] = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + body).digest('hex');
   }
-  const res = await withTimeout(fetch(url, { method: 'POST', headers, body, redirect: 'error' }));
+  const res = await withTimeout(safeFetch(url, { method: 'POST', headers, body }));
   if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
   return 'sent';
 }
@@ -104,4 +111,4 @@ async function notifyOwner(site, ticket) {
   return results;
 }
 
-module.exports = { notifyOwner, formatText, CATEGORY_LABEL };
+module.exports = { notifyOwner, formatText, defang, CATEGORY_LABEL };

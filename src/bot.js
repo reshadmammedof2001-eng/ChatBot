@@ -145,11 +145,14 @@ async function isFlagged(text) {
 }
 
 // --- Tools ---
-function ticketAllowed(site, conversationId) {
+function ticketAllowed(site, conversationId, ipHash) {
   const d = db.get();
+  const hourAgo = db.now() - 3600;
   const perConv = d.prepare('SELECT COUNT(*) AS n FROM tickets WHERE conversation_id = ?').get(conversationId).n;
-  const perHour = d.prepare('SELECT COUNT(*) AS n FROM tickets WHERE site_id = ? AND created_at > ?').get(site.id, db.now() - 3600).n;
-  return perConv < 3 && perHour < 30;
+  const perHour = d.prepare('SELECT COUNT(*) AS n FROM tickets WHERE site_id = ? AND created_at > ?').get(site.id, hourAgo).n;
+  const perIp = ipHash ? d.prepare(`SELECT COUNT(*) AS n FROM tickets t JOIN conversations c ON c.id = t.conversation_id
+    WHERE t.site_id = ? AND c.ip_hash = ? AND t.created_at > ?`).get(site.id, ipHash, hourAgo).n : 0;
+  return perConv < 3 && perHour < 30 && perIp < 3;
 }
 
 async function runTool(name, rawArgs, ctx) {
@@ -163,7 +166,7 @@ async function runTool(name, rawArgs, ctx) {
   }
 
   if (name === 'notify_owner') {
-    if (!ticketAllowed(ctx.site, ctx.conversationId)) {
+    if (!ticketAllowed(ctx.site, ctx.conversationId, ctx.ipHash)) {
       return { ok: false, message: 'Bu söhbət üçün artıq bildiriş göndərilib. Sahib tezliklə əlaqə saxlayacaq.' };
     }
     const cats = ['problem', 'complaint', 'sales_lead', 'callback', 'question', 'other'];
@@ -193,22 +196,26 @@ async function chat({ site, conversationId, message, channel, meta }) {
   const text = cleanText(message, config.limits.maxMessageChars);
   if (!text) throw new ChatError('empty', 'Mesaj boşdur');
 
-  const usage = sites.usageToday(site.id);
-  if (usage.tokens >= site.daily_token_limit) {
-    throw new ChatError('quota', 'Gündəlik limit dolub. Zəhmət olmasa sonra yenidən cəhd edin.', 429);
-  }
-
   const conv = ensureConversation(conversationId, site, channel, meta);
   if (conv.message_count >= config.limits.maxMessagesPerConversation) {
     throw new ChatError('conversation_limit', 'Söhbət çox uzundur. Səhifəni yeniləyib yeni söhbət başladın.', 429);
   }
 
+  // Reserve an estimated budget atomically BEFORE calling the model, so concurrent requests cannot overshoot.
+  const RESERVE = Math.min(4000, site.daily_token_limit);
+  if (!sites.reserveTokens(site, RESERVE)) {
+    throw new ChatError('quota', 'Gündəlik limit dolub. Zəhmət olmasa sonra yenidən cəhd edin.', 429);
+  }
+  let reserved = RESERVE;
+
   if (site.settings.moderation && await isFlagged(text)) {
+    sites.settleTokens(site.id, reserved, 0); reserved = 0;
     saveMessage(conv.id, 'user', text);
     const reply = 'Bağışlayın, bu mesaja cavab verə bilmərəm. Başqa bir sualınız varsa, məmnuniyyətlə kömək edərəm.';
     saveMessage(conv.id, 'assistant', reply);
     return { reply, conversationId: conv.id, flagged: true };
   }
+
 
   const index = knowledge.getIndex(site.id, site.updated_at, site.knowledge);
   const prior = history(conv.id);
@@ -222,7 +229,7 @@ async function chat({ site, conversationId, message, channel, meta }) {
   ];
   saveMessage(conv.id, 'user', text);
 
-  const ctx = { site, conversationId: conv.id, index, ticketId: null };
+  const ctx = { site, conversationId: conv.id, index, ticketId: null, ipHash: meta?.ipHash || null };
   let totalTokens = 0;
   let reply = '';
 
@@ -255,10 +262,13 @@ async function chat({ site, conversationId, message, channel, meta }) {
     console.error(`[openai] site ${site.id}: ${e.status || ''} ${e.message}`);
     throw new ChatError('upstream', 'Hazırda cavab verə bilmirəm. Bir azdan yenidən cəhd edin.', 502);
   } finally {
-    sites.addUsage(site.id, totalTokens);
+    sites.settleTokens(site.id, reserved, totalTokens);
   }
 
   reply = outputFilter(reply, site).trim() || 'Bağışlayın, cavab hazırlaya bilmədim. Sualınızı başqa cür yaza bilərsiniz?';
+  if (site.settings.moderation && await isFlagged(reply)) {
+    reply = 'Bağışlayın, bu sorğuya cavab verə bilmərəm. Başqa bir sualınız varmı?';
+  }
   saveMessage(conv.id, 'assistant', reply);
   return { reply, conversationId: conv.id, ticketId: ctx.ticketId || undefined };
 }

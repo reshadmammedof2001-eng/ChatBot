@@ -110,7 +110,13 @@ function originAllowed(origin, allowed) {
 }
 function validateAllowedOrigin(value) {
   const v = String(value).trim().replace(/\/+$/, '');
-  if (/^https?:\/\/\*\.[a-z0-9.-]+(:\d+)?$/i.test(v)) return v.toLowerCase();
+  const wild = /^(https?):\/\/\*\.([a-z0-9-]+(?:\.[a-z0-9-]+)+)(:\d+)?$/i.exec(v);
+  if (wild) {
+    // require at least two labels after "*." (blocks https://*.com) and HTTPS in production
+    if (config.isProd && wild[1].toLowerCase() === 'http') return null;
+    return v.toLowerCase();
+  }
+  if (v.includes('*')) return null;
   const o = normalizeOrigin(v);
   if (!o || o !== v.toLowerCase()) return null;
   if (config.isProd && o.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o)) return null;
@@ -118,33 +124,82 @@ function validateAllowedOrigin(value) {
 }
 
 // ---------- SSRF protection for outbound webhooks ----------
-function isPrivateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return (
-      a === 10 || a === 127 || a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      a >= 224
-    );
-  }
-  const v = ip.toLowerCase();
-  if (v === '::1' || v === '::') return true;
-  if (v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80')) return true;
-  const mapped = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIp(mapped[1]);
-  return false;
+function ipv4ToInt(ip) {
+  return ip.split('.').reduce((acc, o) => ((acc << 8) | Number(o)) >>> 0, 0);
 }
+const V4_BLOCKED = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+].map(([b, m]) => [ipv4ToInt(b), m === 0 ? 0 : (~0 << (32 - m)) >>> 0]);
+function isPrivateV4(ip) {
+  const n = ipv4ToInt(ip);
+  return V4_BLOCKED.some(([base, mask]) => ((n & mask) >>> 0) === ((base & mask) >>> 0));
+}
+// Expand any IPv6 textual form (incl. embedded dotted IPv4) into 8 16-bit groups.
+function expandIPv6(ip) {
+  let s = ip.toLowerCase().split('%')[0];
+  const dotted = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (dotted) {
+    const n = ipv4ToInt(dotted[1]);
+    s = s.slice(0, -dotted[1].length) + ((n >>> 16) & 0xffff).toString(16) + ':' + (n & 0xffff).toString(16);
+  }
+  const [head, tail] = s.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail !== undefined ? (tail ? tail.split(':') : []) : [];
+  const fill = s.includes('::') ? 8 - h.length - t.length : 0;
+  const groups = [...h, ...Array(Math.max(0, fill)).fill('0'), ...t].map((g) => parseInt(g || '0', 16));
+  return groups.length === 8 && groups.every((g) => g >= 0 && g <= 0xffff) ? groups : null;
+}
+function v4FromGroups(a, b) {
+  return [a >> 8, a & 255, b >> 8, b & 255].join('.');
+}
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) return isPrivateV4(ip);
+  if (!net.isIPv6(ip)) return true;
+  const g = expandIPv6(ip);
+  if (!g) return true;
+  const zeros5 = g.slice(0, 5).every((x) => x === 0);
+  if (zeros5 && (g[5] === 0xffff || g[5] === 0)) return isPrivateV4(v4FromGroups(g[6], g[7])); // mapped / compatible / ::, ::1
+  if (g[0] === 0x64 && g[1] === 0xff9b) return isPrivateV4(v4FromGroups(g[6], g[7])); // NAT64 (also local-use 64:ff9b:1::/48)
+  if (g[0] === 0x2002) return isPrivateV4(v4FromGroups(g[1], g[2])); // 6to4
+  if (g[0] === 0x2001 && g[1] === 0) return true; // Teredo
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
+  // Only global unicast 2000::/3 is allowed (rejects ::, ::1, fc00::/7, fe80::/10, fec0::/10, ff00::/8 ...)
+  return (g[0] & 0xe000) !== 0x2000;
+}
+
+// Validates DNS answers at *connect time*, which defeats DNS-rebinding between check and use.
+function safeLookup(hostname, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  dns.lookup(hostname, { all: true, verbatim: true }).then((addrs) => {
+    const bad = !addrs.length || addrs.some((a) => isPrivateIp(a.address));
+    if (bad) {
+      const err = new Error('Blocked: private/internal address');
+      err.code = 'EBLOCKED';
+      return callback(err);
+    }
+    if (options && options.all) return callback(null, addrs);
+    callback(null, addrs[0].address, addrs[0].family);
+  }, callback);
+}
+
+let safeDispatcher;
+function safeFetch(url, init = {}) {
+  const { Agent, fetch: ufetch } = require('undici');
+  if (!safeDispatcher) safeDispatcher = new Agent({ connect: { lookup: safeLookup, timeout: 5000 } });
+  return ufetch(url, { ...init, redirect: 'error', dispatcher: safeDispatcher });
+}
+
 async function assertPublicHttpsUrl(rawUrl) {
   let u;
   try { u = new URL(rawUrl); } catch { throw new Error('URL düzgün deyil'); }
   if (u.protocol !== 'https:') throw new Error('Yalnız https:// webhook icazəlidir');
   if (u.username || u.password) throw new Error('URL-də istifadəçi adı/şifrə ola bilməz');
   const host = u.hostname.replace(/^\[|\]$/g, '');
-  const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
-  if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) {
+  const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true }).catch(() => []);
+  if (!addrs.length) throw new Error('Webhook domeni tapılmadı');
+  if (addrs.some((a) => isPrivateIp(a.address))) {
     throw new Error('Webhook daxili/özəl şəbəkə ünvanına yönələ bilməz');
   }
   return u;
@@ -179,6 +234,6 @@ module.exports = {
   hashPassword, verifyPassword, DUMMY_HASH, passwordProblems,
   signToken, verifyToken,
   normalizeOrigin, originAllowed, validateAllowedOrigin,
-  isPrivateIp, assertPublicHttpsUrl,
+  isPrivateIp, assertPublicHttpsUrl, safeFetch, safeLookup,
   clientIp, ipHash, cleanText, redactSecrets,
 };

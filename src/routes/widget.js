@@ -2,7 +2,7 @@
 const express = require('express');
 const fs = require('node:fs');
 const path = require('node:path');
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { config } = require('../config');
 const sites = require('../sites');
 const bot = require('../bot');
@@ -27,9 +27,17 @@ router.get('/widget.js', (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'widget.js'));
 });
 
+// Token minting is cheap to script, so limit it per IP and per IP+site.
+const embedLimiter = rateLimit({
+  windowMs: 10 * 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip) + '|' + String(req.params.pk).slice(0, 80),
+  message: 'Too many requests',
+});
+
 // The chat UI, loaded inside an iframe on the customer's site.
 // Browser-enforced protection: CSP frame-ancestors = the site's allowed origins.
-router.get('/embed/:pk', (req, res) => {
+// The loader sets referrerpolicy="strict-origin" on the iframe, so real browsers always send the parent origin.
+router.get('/embed/:pk', embedLimiter, (req, res) => {
   const site = sites.byPublicKey(req.params.pk);
   if (!site) return res.status(404).type('text').send('Not found');
   if (!site.allowed_origins.length) {
@@ -41,7 +49,7 @@ router.get('/embed/:pk', (req, res) => {
 
   const referer = req.get('referer');
   const parentOrigin = referer ? normalizeOrigin(referer) : null;
-  if (parentOrigin && parentOrigin !== config.publicOrigin && !originAllowed(parentOrigin, site.allowed_origins)) {
+  if (!parentOrigin || !originAllowed(parentOrigin, site.allowed_origins)) {
     return res.status(403).type('text').send('Bu domen üçün icazə yoxdur.');
   }
 
@@ -70,12 +78,13 @@ router.get('/embed/:pk', (req, res) => {
     'Referrer-Policy': 'no-referrer',
   });
   res.removeHeader('X-Frame-Options');
-  res.type('html').send(EMBED_TEMPLATE.replace('__CONFIG__', escapeHtmlAttr(JSON.stringify(cfg))));
+  const attr = escapeHtmlAttr(JSON.stringify(cfg));
+  res.type('html').send(EMBED_TEMPLATE.replace('__CONFIG__', () => attr));
 });
 
 // ---- Widget JSON API (called only from our own iframe => same origin) ----
 const ipLimiter = rateLimit({
-  windowMs: 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false,
+  windowMs: 60_000, limit: 20, keyGenerator: (req) => ipKeyGenerator(req.ip), standardHeaders: 'draft-7', legacyHeaders: false,
   message: { error: 'Çox sürətli yazırsınız. Bir az gözləyin.' },
 });
 const convLimiter = rateLimit({
@@ -92,7 +101,7 @@ function requireWidget(req, res, next) {
   if (!payload) return res.status(401).json({ error: 'Sessiya bitib. Səhifəni yeniləyin.', code: 'token' });
   const site = sites.byPublicKey(req.get('x-site-key'));
   if (!site || site.id !== payload.s) return res.status(401).json({ error: 'Sessiya etibarsızdır.', code: 'token' });
-  if (payload.o && !originAllowed(payload.o, site.allowed_origins)) {
+  if (!payload.o || !originAllowed(payload.o, site.allowed_origins)) {
     return res.status(403).json({ error: 'Bu domen üçün icazə ləğv edilib.' });
   }
   req.widget = payload;
