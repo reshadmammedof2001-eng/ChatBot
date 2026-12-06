@@ -50,3 +50,5 @@ th { font-size: 12px; color: #6b7280; text-transform: uppercase; }
 .headrow { margin-top: 0; justify-content: space-between; align-items: center; }
 .nomargin { margin: 0 !important; }
 .stats { margin-top: 10px; }
+details.langs { margin: 10px 0; padding: 10px 12px; border: 1px dashed #d1d5db; border-radius: 8px; }
+details.langs summary { cursor: pointer; font-weight: 600; }

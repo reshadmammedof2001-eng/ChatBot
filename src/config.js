@@ -55,6 +55,8 @@ const config = {
   globalDailyTokenLimit: int('GLOBAL_DAILY_TOKEN_LIMIT', 0),
 
   limits: {
+    widgetPerMinutePerIp: int('WIDGET_RATE_PER_MIN', 20),
+    widgetPerMinutePerConversation: int('WIDGET_RATE_PER_MIN_CONVERSATION', 10),
     maxMessageChars: 2000,
     maxHistoryMessages: 20,
     maxMessagesPerConversation: 200,

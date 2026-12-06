@@ -17,6 +17,8 @@ process.env.SESSION_SECRET = 'test-secret-'.padEnd(48, 'x');
 process.env.DATABASE_PATH = path.join(tmp, 'test.db');
 process.env.OPENAI_API_KEY = 'sk-test-dummy';
 process.env.OPENAI_BASE_URL = `http://127.0.0.1:${MOCK_PORT}/v1`;
+process.env.WIDGET_RATE_PER_MIN = '1000';
+process.env.WIDGET_RATE_PER_MIN_CONVERSATION = '12';
 
 const mock = require('./mock-openai');
 const db = require('../src/db');
@@ -199,7 +201,9 @@ test('moderation flags harmful input without calling the chat model', async () =
   const before = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).length;
   const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'FLAGME bad stuff' } });
   assert.equal(r.status, 200);
-  assert.match(r.json.reply, /cavab verə bilmərəm/);
+  assert.match(r.json.reply, /can't respond/);
+  const az = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'FLAGME salam, bu nədir?' } });
+  assert.match(az.json.reply, /cavab verə bilmərəm/);
   const afterN = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).length;
   assert.equal(afterN, before);
 });
@@ -339,4 +343,90 @@ test('strict mode: bot is restricted to site info even if a legacy setting asks 
   assert.doesNotMatch(sys, /ümumi suallarda da/);
   const s = await req('GET', `/admin/api/sites/${ctx.site.id}`, { cookie: ctx.s1.cookie });
   assert.equal(s.json.site.settings.allowGeneralHelp, undefined); // legacy option is dropped
+});
+
+// ---------- Multilingual ----------
+const i18n = require('../src/i18n');
+
+test('i18n: language detection for supported languages', () => {
+  const cases = {
+    'Salam, xidmətləriniz nədir?': 'az',
+    'Merhaba, fiyatı nedir? Teşekkür ederim': 'tr',
+    'Hello, what are your prices?': 'en',
+    'Hallo, wie viel kostet das bitte?': 'de',
+    'Bonjour, quel est le prix ?': 'fr',
+    'Hola, ¿cuánto cuesta el envío?': 'es',
+    'Здравствуйте, сколько стоит доставка?': 'ru',
+  };
+  for (const [text, lang] of Object.entries(cases)) assert.equal(i18n.detectLanguage(text), lang, text);
+  assert.equal(i18n.detectLanguage('ok 123'), null);
+  assert.equal(i18n.fromAcceptLanguage('fr-CH, fr;q=0.9, en;q=0.8'), 'fr');
+  assert.equal(i18n.fromAcceptLanguage('ja,zh;q=0.9'), null);
+});
+
+test('i18n: every message exists in all 7 languages', () => {
+  for (const [key, entry] of Object.entries(i18n.MESSAGES)) {
+    for (const l of i18n.LANGS) assert.ok(entry[l], `${key}.${l}`);
+  }
+});
+
+async function freshToken() {
+  const page = await req('GET', `/embed/${ctx.site.public_key}`, { headers: { referer: SITE_ORIGIN + '/' } });
+  ctx.token = JSON.parse(page.text.match(/name="cb-config" content="([^"]+)"/)[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')).token;
+}
+
+test('i18n: system prompt asks for the user language and localises the refusal example', async () => {
+  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(ctx.site.id);
+  await freshToken();
+  const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Hallo, wie viel kostet das bitte?', lang: 'az' } });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.lang, 'de');
+  const sys = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).at(-1).body.messages[0].content;
+  assert.match(sys, /ehtimal olunan dil: German/);
+  assert.match(sys, /Entschuldigung, ich kann nur Fragen zu Test Mağaza/);
+});
+
+test('i18n: errors are localised (quota message in Turkish)', async () => {
+  db.get().prepare('UPDATE usage SET tokens = 999999999 WHERE site_id = ?').run(ctx.site.id);
+  const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Merhaba, fiyatı nedir?' } });
+  assert.equal(r.status, 429);
+  assert.equal(r.json.code, 'quota');
+  assert.match(r.json.error, /Günlük limit doldu/);
+  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(ctx.site.id);
+});
+
+test('i18n: fixed site language, per-language welcome messages, API language hint', async () => {
+  const u = await req('PUT', `/admin/api/sites/${ctx.site.id}`, {
+    headers: adminHeaders(ctx.s1), cookie: ctx.s1.cookie,
+    body: { settings: { language: 'en', welcomeMessages: { en: 'Hello!', tr: 'Merhaba!', xx: 'ignored', de: '' } } },
+  });
+  assert.equal(u.status, 200, u.text);
+  assert.deepEqual(u.json.site.settings.welcomeMessages, { en: 'Hello!', tr: 'Merhaba!' });
+  const page = await req('GET', `/embed/${ctx.site.public_key}`, { headers: { referer: SITE_ORIGIN + '/' } });
+  const cfg = JSON.parse(page.text.match(/name="cb-config" content="([^"]+)"/)[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  assert.equal(cfg.language, 'en');
+  assert.equal(cfg.welcomeMessages.tr, 'Merhaba!');
+  const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Salam, necəsiniz?' } });
+  assert.equal(r.json.lang, 'en'); // fixed site language wins over detection
+  const sys = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).at(-1).body.messages[0].content;
+  assert.match(sys, /HƏMİŞƏ English \(en\) dilində/);
+  await req('PUT', `/admin/api/sites/${ctx.site.id}`, { headers: adminHeaders(ctx.s1), cookie: ctx.s1.cookie, body: { settings: { language: 'auto' } } });
+  const keys = await req('POST', `/admin/api/sites/${ctx.site.id}/rotate-secret`, { headers: adminHeaders(ctx.s1), cookie: ctx.s1.cookie });
+  const api = await req('POST', '/api/v1/chat', { headers: { authorization: 'Bearer ' + keys.json.secret_key }, body: { message: 'ok', language: 'es' } });
+  assert.equal(api.json.language, 'es');
+});
+
+test('per-conversation rate limit returns code "rate"', async () => {
+  const page = await req('GET', `/embed/${ctx.site.public_key}`, { headers: { referer: SITE_ORIGIN + '/' } });
+  const tok = JSON.parse(page.text.match(/name="cb-config" content="([^"]+)"/)[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')).token;
+  let last;
+  for (let i = 0; i < 13; i++) {
+    last = await req('POST', '/api/widget/history', { headers: widgetHeaders({ authorization: 'Bearer ' + tok }), body: {} });
+  }
+  assert.equal(last.status, 200); // history is not limited per conversation
+  for (let i = 0; i < 13; i++) {
+    last = await req('POST', '/api/widget/chat', { headers: widgetHeaders({ authorization: 'Bearer ' + tok }), body: { message: 'Salam' } });
+  }
+  assert.equal(last.status, 429);
+  assert.equal(last.json.code, 'rate');
 });

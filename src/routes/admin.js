@@ -5,6 +5,7 @@ const { config } = require('../config');
 const db = require('../db');
 const sites = require('../sites');
 const knowledge = require('../knowledge');
+const i18n = require('../i18n');
 const { notifyOwner } = require('../notify');
 const {
   randomToken, sha256, verifyPassword, DUMMY_HASH, hashPassword, passwordProblems,
@@ -191,7 +192,17 @@ function validateSiteInput(body, existing) {
       else next.primaryColor = s.primaryColor;
     }
     if (s.position !== undefined) next.position = s.position === 'left' ? 'left' : 'right';
-    if (s.language !== undefined) next.language = cleanText(s.language, 40) || 'auto';
+    if (s.language !== undefined) next.language = i18n.normalizeLang(s.language) || 'auto';
+    if (s.welcomeMessages !== undefined) {
+      const wm = {};
+      if (s.welcomeMessages && typeof s.welcomeMessages === 'object') {
+        for (const l of i18n.LANGS) {
+          const v = cleanText(s.welcomeMessages[l], 500);
+          if (v) wm[l] = v;
+        }
+      }
+      next.welcomeMessages = wm;
+    }
     if (s.moderation !== undefined) next.moderation = !!s.moderation;
     if (s.notifyTelegramChatId !== undefined) {
       const v = cleanText(String(s.notifyTelegramChatId), 70);

@@ -2,6 +2,18 @@
   'use strict';
   var app = document.getElementById('app');
   var state = { email: null, csrf: null, sites: [], site: null, tab: 'settings' };
+  var LANG_OPTIONS = [
+    ['auto', '🌍 Avtomatik (müştərinin dili)'], ['az', '🇦🇿 Azərbaycan'], ['tr', '🇹🇷 Türk'], ['en', '🇬🇧 İngilis'],
+    ['de', '🇩🇪 Alman'], ['fr', '🇫🇷 Fransız'], ['es', '🇪🇸 İspan'], ['ru', '🇷🇺 Rus'],
+  ];
+  var WELCOME_LANGS = [
+    ['tr', '🇹🇷 Türk', 'Merhaba! 👋 Size nasıl yardımcı olabilirim?'],
+    ['en', '🇬🇧 İngilis', 'Hi! 👋 How can I help you?'],
+    ['de', '🇩🇪 Alman', 'Hallo! 👋 Wie kann ich Ihnen helfen?'],
+    ['fr', '🇫🇷 Fransız', 'Bonjour ! 👋 Comment puis-je vous aider ?'],
+    ['es', '🇪🇸 İspan', '¡Hola! 👋 ¿En qué puedo ayudarte?'],
+    ['ru', '🇷🇺 Rus', 'Здравствуйте! 👋 Чем могу помочь?'],
+  ];
 
   // ---------- tiny DOM helper (textContent only — no innerHTML anywhere) ----------
   function h(tag, attrs) {
@@ -169,7 +181,7 @@
       welcome: h('input', { type: 'text', value: st.welcomeMessage }),
       color: h('input', { type: 'color', value: st.primaryColor }),
       position: h('select', null, h('option', { value: 'right' }, 'Sağ'), h('option', { value: 'left' }, 'Sol')),
-      language: h('input', { type: 'text', value: st.language, placeholder: 'auto' }),
+      language: h('select', null, LANG_OPTIONS.map(function (o) { return h('option', { value: o[0] }, o[1]); })),
       moderation: h('input', { type: 'checkbox', checked: st.moderation }),
       active: h('input', { type: 'checkbox', checked: s.active }),
       limit: h('input', { type: 'number', value: s.daily_token_limit, min: 1000 }),
@@ -179,17 +191,24 @@
       webhookSecret: h('input', { type: 'password', value: st.webhookSecret, autocomplete: 'off' }),
     };
     f.position.value = st.position;
+    f.language.value = st.language || 'auto';
+    var wm = st.welcomeMessages || {};
+    var wmInputs = {};
+    WELCOME_LANGS.forEach(function (l) { wmInputs[l[0]] = h('input', { type: 'text', value: wm[l[0]] || '', placeholder: l[2] }); });
     var card = h('div', null,
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Saytın adı'), f.name),
         h('div', null, h('label', null, 'Bot adı'), f.botName)),
       h('label', null, 'İcazəli domenlər ', h('span', { class: 'hint' }, '— widget yalnız bu ünvanlarda açılır (hər sətirdə bir; https://*.example.com dəstəklənir)')), f.origins,
-      h('label', null, 'Salamlama mesajı'), f.welcome,
+      h('label', null, 'Salamlama mesajı (Azərbaycan dili)'), f.welcome,
+      h('details', { class: 'langs' },
+        h('summary', null, '🌍 Digər dillərdə salamlama mesajı (boş qalsa, həmin dildə standart salamlama göstərilir)'),
+        WELCOME_LANGS.map(function (l) { return h('div', null, h('label', null, l[1]), wmInputs[l[0]]); })),
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Rəng'), f.color),
         h('div', null, h('label', null, 'Mövqe'), f.position)),
       h('div', { class: 'row' },
-        h('div', null, h('label', null, 'Cavab dili ', h('span', { class: 'hint' }, '(auto = istifadəçinin dili)')), f.language),
+        h('div', null, h('label', null, 'Cavab dili ', h('span', { class: 'hint' }, '(Avtomatik = müştəri hansı dildə yazırsa)')), f.language),
         h('div', null, h('label', null, 'Gündəlik token limiti ', h('span', { class: 'hint' }, '(xərcə nəzarət)')), f.limit)),
       h('label', { class: 'check' }, f.moderation, 'OpenAI moderasiyası (zərərli məzmunu bloklayır)'),
       h('label', { class: 'check' }, f.active, 'Aktiv'),
@@ -207,6 +226,7 @@
             settings: {
               botName: f.botName.value, welcomeMessage: f.welcome.value, primaryColor: f.color.value, position: f.position.value,
               language: f.language.value, moderation: f.moderation.checked,
+              welcomeMessages: Object.keys(wmInputs).reduce(function (acc, k) { acc[k] = wmInputs[k].value; return acc; }, {}),
               notifyTelegramChatId: f.tg.value, notifyEmail: f.email.value, webhookUrl: f.webhook.value, webhookSecret: f.webhookSecret.value,
             },
           });

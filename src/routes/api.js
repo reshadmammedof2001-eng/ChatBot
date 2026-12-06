@@ -37,8 +37,8 @@ router.use(ipLimiter, limiter, requireSecretKey);
 
 /**
  * POST /api/v1/chat
- * body: { "message": "…", "conversation_id": "optional-your-id" }
- * returns: { "reply": "…", "conversation_id": "…", "ticket_id"?: number }
+ * body: { "message": "…", "conversation_id": "optional-your-id", "language": "optional az|tr|en|de|fr|es|ru" }
+ * returns: { "reply": "…", "conversation_id": "…", "language": "en", "ticket_id"?: number }
  */
 router.post('/chat', async (req, res) => {
   const { message } = req.body || {};
@@ -55,8 +55,9 @@ router.post('/chat', async (req, res) => {
       message,
       channel: 'api',
       meta: { ipHash: ipHash(req) },
+      langHint: req.body?.language, acceptLanguage: req.get('accept-language'),
     });
-    res.json({ reply: out.reply, conversation_id: cid, ticket_id: out.ticketId });
+    res.json({ reply: out.reply, conversation_id: cid, language: out.lang, ticket_id: out.ticketId });
   } catch (e) {
     if (e instanceof bot.ChatError) return res.status(e.status).json({ error: e.message, code: e.code });
     console.error('[api/chat]', e);

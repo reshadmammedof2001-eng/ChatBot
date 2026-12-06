@@ -7,7 +7,8 @@ const DEFAULT_SETTINGS = {
   welcomeMessage: 'Salam! 👋 Sizə necə kömək edə bilərəm?',
   primaryColor: '#2563eb',
   position: 'right', // right | left
-  language: 'auto',
+  language: 'auto', // auto | az | tr | en | de | fr | es | ru
+  welcomeMessages: {}, // per-language welcome text: { en: 'Hello!', tr: 'Merhaba!' }
   moderation: true,
   notifyTelegramChatId: '',
   notifyEmail: '',
@@ -45,9 +46,12 @@ function byId(id, adminId) {
 // Public, non-sensitive fields for the widget.
 function publicConfig(site) {
   const s = site.settings;
+  const { normalizeLang } = require('./i18n');
   return {
     botName: s.botName,
     welcomeMessage: s.welcomeMessage,
+    welcomeMessages: s.welcomeMessages && typeof s.welcomeMessages === 'object' ? s.welcomeMessages : {},
+    language: normalizeLang(s.language), // null = auto
     primaryColor: COLOR_RE.test(s.primaryColor) ? s.primaryColor : DEFAULT_SETTINGS.primaryColor,
     position: s.position === 'left' ? 'left' : 'right',
   };

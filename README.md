@@ -7,6 +7,7 @@ Bu layihə hazır, real işləyən **chatbot platformasıdır**:
 - Saytınız haqqında verdiyiniz məlumatlara (**bilik bazası**) əsasən müştərilərə cavab verir: xidmətlər, qiymətlər, iş saatları, FAQ.
 - Müştərinin **problemi, şikayəti, sifarişi və ya geri zəng istəyi** olduqda əvvəlcə həll yolu axtarır, olmadıqda ad/əlaqə məlumatını toplayıb **sizə dərhal bildiriş göndərir** — Telegram, e-poçt və/və ya webhook ilə — və admin paneldə **bilet** açır.
 - **Yalnız sizin verdiyiniz məlumatlarla** cavab verir: saytdan kənar mövzularda (ümumi bilik, kod, tərcümə, esse və s.) kömək etmir. Bilik bazasında cavab yoxdursa uydurmur, sualı sizə ötürməyi təklif edir.
+- **Çoxdilli:** 🇦🇿 Azərbaycan, 🇹🇷 Türk, 🇬🇧 İngilis, 🇩🇪 Alman, 🇫🇷 Fransız, 🇪🇸 İspan, 🇷🇺 Rus. Bot müştərinin yazdığı dili avtomatik tanıyır və o dildə cavab verir (bilik bazanız bir dildə olsa belə). Chat interfeysi ziyarətçinin brauzer dilində açılır; hər dil üçün ayrıca salamlama mesajı yazmaq olar. İstəsəniz admin paneldə botu tək bir dilə bağlaya bilərsiniz.
 - **Bir serverdən bir neçə sayt** idarə olunur (multi-tenant), hər birinin öz açarı, bilik bazası və ayarları var.
 - Öz interfeysini qurmaq istəyənlər üçün **REST API** var.
 
@@ -97,9 +98,10 @@ curl -X POST https://bot.sizin-domen.az/api/v1/chat \
 Cavab:
 
 ```json
-{ "reply": "…", "conversation_id": "musteri-12345", "ticket_id": 17 }
+{ "reply": "…", "conversation_id": "musteri-12345", "language": "az", "ticket_id": 17 }
 ```
 
+- `language` (istəyə bağlı: `az`, `tr`, `en`, `de`, `fr`, `es`, `ru`) — dil ipucu; adətən lazım deyil, bot dili mesajdan özü tanıyır.
 - `conversation_id` (istəyə bağlı, `^[A-Za-z0-9_-]{8,64}$`) — eyni ID ilə göndərsəniz bot söhbəti xatırlayır.
 - `GET /api/v1/conversations/{id}/messages` — söhbət tarixçəsi.
 - Limit: açar başına 60 sorğu/dəqiqə.
@@ -137,7 +139,7 @@ Cavab:
 npm test
 ```
 
-29 test saxta OpenAI serveri ilə işləyir (real açar lazım deyil) və bunları yoxlayır: admin auth, CSRF, tenant izolyasiyası, embed domen yoxlaması, token saxtalaşdırma, bilik bazası axtarışı, bilet yaradılması, sistem promptu sızması, moderasiya, SSRF, açar yenilənməsi, kvota, brute-force bloklama.
+36 test saxta OpenAI serveri ilə işləyir (real açar lazım deyil) və bunları yoxlayır: admin auth, CSRF, tenant izolyasiyası, embed domen yoxlaması, token saxtalaşdırma, bilik bazası axtarışı, bilet yaradılması, sistem promptu sızması, moderasiya, SSRF, açar yenilənməsi, kvota, brute-force bloklama.
 
 ## 📁 Struktur
 

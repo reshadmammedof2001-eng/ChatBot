@@ -84,25 +84,25 @@ router.get('/embed/:pk', embedLimiter, (req, res) => {
 
 // ---- Widget JSON API (called only from our own iframe => same origin) ----
 const ipLimiter = rateLimit({
-  windowMs: 60_000, limit: 20, keyGenerator: (req) => ipKeyGenerator(req.ip), standardHeaders: 'draft-7', legacyHeaders: false,
-  message: { error: 'Çox sürətli yazırsınız. Bir az gözləyin.' },
+  windowMs: 60_000, limit: config.limits.widgetPerMinutePerIp, keyGenerator: (req) => ipKeyGenerator(req.ip), standardHeaders: 'draft-7', legacyHeaders: false,
+  message: { error: 'Too many requests', code: 'rate' },
 });
 const convLimiter = rateLimit({
-  windowMs: 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false,
+  windowMs: 60_000, limit: config.limits.widgetPerMinutePerConversation, standardHeaders: 'draft-7', legacyHeaders: false,
   keyGenerator: (req) => 'c:' + (req.widget?.c || 'none'),
-  message: { error: 'Çox sürətli yazırsınız. Bir az gözləyin.' },
+  message: { error: 'Too many requests', code: 'rate' },
 });
 
 function requireWidget(req, res, next) {
   const origin = req.get('origin');
-  if (origin !== config.publicOrigin) return res.status(403).json({ error: 'Forbidden' });
+  if (origin !== config.publicOrigin) return res.status(403).json({ error: 'Forbidden', code: 'forbidden' });
   const auth = req.get('authorization') || '';
   const payload = verifyToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
-  if (!payload) return res.status(401).json({ error: 'Sessiya bitib. Səhifəni yeniləyin.', code: 'token' });
+  if (!payload) return res.status(401).json({ error: 'Session expired', code: 'token' });
   const site = sites.byPublicKey(req.get('x-site-key'));
-  if (!site || site.id !== payload.s) return res.status(401).json({ error: 'Sessiya etibarsızdır.', code: 'token' });
+  if (!site || site.id !== payload.s) return res.status(401).json({ error: 'Invalid session', code: 'token' });
   if (!payload.o || !originAllowed(payload.o, site.allowed_origins)) {
-    return res.status(403).json({ error: 'Bu domen üçün icazə ləğv edilib.' });
+    return res.status(403).json({ error: 'This domain is no longer allowed', code: 'forbidden' });
   }
   req.widget = payload;
   req.site = site;
@@ -111,17 +111,18 @@ function requireWidget(req, res, next) {
 
 router.post('/api/widget/chat', ipLimiter, requireWidget, convLimiter, async (req, res) => {
   const message = req.body?.message;
-  if (typeof message !== 'string') return res.status(400).json({ error: 'Mesaj tələb olunur' });
+  if (typeof message !== 'string') return res.status(400).json({ error: 'message is required', code: 'empty' });
   try {
     const out = await bot.chat({
       site: req.site, conversationId: req.widget.c, message, channel: 'widget',
       meta: { origin: req.widget.o, ipHash: ipHash(req) },
+      langHint: req.body?.lang, acceptLanguage: req.get('accept-language'),
     });
-    res.json({ reply: out.reply, ticketId: out.ticketId });
+    res.json({ reply: out.reply, ticketId: out.ticketId, lang: out.lang });
   } catch (e) {
     if (e instanceof bot.ChatError) return res.status(e.status).json({ error: e.message, code: e.code });
     console.error('[widget/chat]', e);
-    res.status(500).json({ error: 'Daxili xəta' });
+    res.status(500).json({ error: 'Internal error', code: 'internal' });
   }
 });
 
