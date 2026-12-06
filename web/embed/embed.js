@@ -12,37 +12,44 @@
 
   // ---------- UI translations ----------
   var I18N = {
-    az: { placeholder: 'Mesajınızı yazın…', online: 'onlayn', close: 'Bağla', send: 'Göndər', message: 'Mesaj',
+    az: { offline: 'oflayn', offlineNote: 'Hazırda operator yoxdur. Sualınızı yazın — bot cavab verəcək, lazım olsa adınızı və telefonunuzu qoyun, sizinlə əlaqə saxlayacağıq.', inactive: 'Bu chat müvəqqəti olaraq söndürülüb.',
+      placeholder: 'Mesajınızı yazın…', online: 'onlayn', close: 'Bağla', send: 'Göndər', message: 'Mesaj',
       footer: 'Süni intellekt cavabları səhv ola bilər. Həssas məlumat (kart, şifrə) paylaşmayın.',
       welcome: 'Salam! 👋 Sizə necə kömək edə bilərəm?', token: 'Sessiya yeniləndi, mesajı bir daha göndərin.',
       rate: 'Çox sürətli yazırsınız. Bir az gözləyin.', network: 'Bağlantı xətası. İnterneti yoxlayın.',
       forbidden: 'Bu saytda chat istifadəsinə icazə yoxdur.', error: 'Xəta baş verdi. Yenidən cəhd edin.' },
-    tr: { placeholder: 'Mesajınızı yazın…', online: 'çevrimiçi', close: 'Kapat', send: 'Gönder', message: 'Mesaj',
+    tr: { offline: 'çevrimdışı', offlineNote: 'Şu anda operatör yok. Sorunuzu yazın — bot yanıtlayacak; gerekirse adınızı ve telefonunuzu bırakın, size dönüş yapacağız.', inactive: 'Bu sohbet geçici olarak devre dışı.',
+      placeholder: 'Mesajınızı yazın…', online: 'çevrimiçi', close: 'Kapat', send: 'Gönder', message: 'Mesaj',
       footer: 'Yapay zekâ yanıtları hatalı olabilir. Hassas bilgilerinizi (kart, şifre) paylaşmayın.',
       welcome: 'Merhaba! 👋 Size nasıl yardımcı olabilirim?', token: 'Oturum yenilendi, lütfen mesajınızı tekrar gönderin.',
       rate: 'Çok hızlı yazıyorsunuz. Lütfen biraz bekleyin.', network: 'Bağlantı hatası. İnternetinizi kontrol edin.',
       forbidden: 'Bu sitede sohbet kullanımına izin verilmiyor.', error: 'Bir hata oluştu. Lütfen tekrar deneyin.' },
-    en: { placeholder: 'Type your message…', online: 'online', close: 'Close', send: 'Send', message: 'Message',
+    en: { offline: 'offline', offlineNote: 'No operator is online right now. Ask your question — the bot will answer; if needed, leave your name and phone and we will get back to you.', inactive: 'This chat is temporarily unavailable.',
+      placeholder: 'Type your message…', online: 'online', close: 'Close', send: 'Send', message: 'Message',
       footer: 'AI answers may be inaccurate. Do not share sensitive data (cards, passwords).',
       welcome: 'Hi! 👋 How can I help you?', token: 'Your session was refreshed, please send your message again.',
       rate: 'You are typing too fast. Please wait a moment.', network: 'Connection error. Please check your internet.',
       forbidden: 'Chat is not allowed on this site.', error: 'Something went wrong. Please try again.' },
-    de: { placeholder: 'Nachricht eingeben…', online: 'online', close: 'Schließen', send: 'Senden', message: 'Nachricht',
+    de: { offline: 'offline', offlineNote: 'Gerade ist kein Mitarbeiter online. Stellen Sie Ihre Frage — der Bot antwortet; hinterlassen Sie bei Bedarf Name und Telefonnummer, wir melden uns.', inactive: 'Dieser Chat ist vorübergehend nicht verfügbar.',
+      placeholder: 'Nachricht eingeben…', online: 'online', close: 'Schließen', send: 'Senden', message: 'Nachricht',
       footer: 'KI-Antworten können ungenau sein. Teilen Sie keine sensiblen Daten (Karten, Passwörter).',
       welcome: 'Hallo! 👋 Wie kann ich Ihnen helfen?', token: 'Ihre Sitzung wurde erneuert, bitte senden Sie Ihre Nachricht erneut.',
       rate: 'Sie schreiben zu schnell. Bitte warten Sie einen Moment.', network: 'Verbindungsfehler. Bitte prüfen Sie Ihre Internetverbindung.',
       forbidden: 'Der Chat ist auf dieser Website nicht erlaubt.', error: 'Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.' },
-    fr: { placeholder: 'Écrivez votre message…', online: 'en ligne', close: 'Fermer', send: 'Envoyer', message: 'Message',
+    fr: { offline: 'hors ligne', offlineNote: 'Aucun conseiller n’est disponible pour le moment. Posez votre question — le bot répondra ; si besoin, laissez votre nom et votre téléphone, nous vous recontacterons.', inactive: 'Ce chat est temporairement indisponible.',
+      placeholder: 'Écrivez votre message…', online: 'en ligne', close: 'Fermer', send: 'Envoyer', message: 'Message',
       footer: 'Les réponses de l’IA peuvent être inexactes. Ne partagez pas de données sensibles (cartes, mots de passe).',
       welcome: 'Bonjour ! 👋 Comment puis-je vous aider ?', token: 'Votre session a été actualisée, veuillez renvoyer votre message.',
       rate: 'Vous écrivez trop vite. Veuillez patienter un instant.', network: 'Erreur de connexion. Vérifiez votre connexion Internet.',
       forbidden: 'Le chat n’est pas autorisé sur ce site.', error: 'Une erreur est survenue. Veuillez réessayer.' },
-    es: { placeholder: 'Escribe tu mensaje…', online: 'en línea', close: 'Cerrar', send: 'Enviar', message: 'Mensaje',
+    es: { offline: 'desconectado', offlineNote: 'Ahora no hay ningún operador disponible. Escribe tu pregunta — el bot responderá; si lo necesitas, deja tu nombre y teléfono y te contactaremos.', inactive: 'Este chat no está disponible temporalmente.',
+      placeholder: 'Escribe tu mensaje…', online: 'en línea', close: 'Cerrar', send: 'Enviar', message: 'Mensaje',
       footer: 'Las respuestas de la IA pueden ser inexactas. No compartas datos sensibles (tarjetas, contraseñas).',
       welcome: '¡Hola! 👋 ¿En qué puedo ayudarte?', token: 'Tu sesión se ha renovado, vuelve a enviar tu mensaje.',
       rate: 'Estás escribiendo demasiado rápido. Espera un momento.', network: 'Error de conexión. Revisa tu conexión a Internet.',
       forbidden: 'El chat no está permitido en este sitio.', error: 'Algo salió mal. Inténtalo de nuevo.' },
-    ru: { placeholder: 'Введите сообщение…', online: 'в сети', close: 'Закрыть', send: 'Отправить', message: 'Сообщение',
+    ru: { offline: 'не в сети', offlineNote: 'Сейчас операторов нет на месте. Задайте вопрос — бот ответит; при необходимости оставьте имя и телефон, мы с вами свяжемся.', inactive: 'Этот чат временно недоступен.',
+      placeholder: 'Введите сообщение…', online: 'в сети', close: 'Закрыть', send: 'Отправить', message: 'Сообщение',
       footer: 'Ответы ИИ могут быть неточными. Не сообщайте конфиденциальные данные (карты, пароли).',
       welcome: 'Здравствуйте! 👋 Чем могу помочь?', token: 'Сессия обновлена, отправьте сообщение ещё раз.',
       rate: 'Вы пишете слишком быстро. Подождите немного.', network: 'Ошибка соединения. Проверьте интернет.',
@@ -65,7 +72,8 @@
   $input.setAttribute('aria-label', T.message);
   $send.setAttribute('aria-label', T.send);
   document.getElementById('closeBtn').setAttribute('aria-label', T.close);
-  document.querySelector('.status').textContent = T.online;
+  document.querySelector('.status').textContent = cfg.inactive || cfg.offline ? T.offline : T.online;
+  if (cfg.inactive || cfg.offline) document.querySelector('.status').classList.add('off');
   document.querySelector('.foot').textContent = T.footer;
 
   // Welcome text: owner's message for this language > owner's main (Azerbaijani) message > built-in greeting.
@@ -171,7 +179,13 @@
   }
 
   // --- Init ---
+  if (cfg.inactive) {
+    add('err', T.inactive);
+    $input.disabled = true; $send.disabled = true;
+    return;
+  }
   add('bot', welcomeText());
+  if (cfg.offline) add('note', cfg.offlineMessage || T.offlineNote);
   if (resumed) {
     api('POST', '/api/widget/history', {}).then(function (r) {
       if (!r.ok) { resetToken(); return; }
@@ -191,6 +205,7 @@
       if (code === 'token') { resetToken(); add('err', T.token); return; }
       if (code === 'rate' || r.status === 429 && !code) { add('err', T.rate); return; }
       if (code === 'forbidden') { add('err', T.forbidden); return; }
+      if (code === 'inactive') { add('err', T.inactive); $input.disabled = true; return; }
       // quota / conversation_limit / upstream / empty are already localised by the server
       if (code === 'quota' || code === 'conversation_limit' || code === 'upstream' || code === 'empty') { add('err', r.data.error); return; }
       add('err', T.error);

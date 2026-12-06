@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   var app = document.getElementById('app');
-  var state = { email: null, csrf: null, sites: [], site: null, tab: 'settings' };
+  var state = { email: null, csrf: null, role: 'owner', totp: false, status: null, sites: [], site: null, tab: 'settings', tf: { status: 'open' }, cf: {}, testCid: null, testLog: [], faqDraft: null };
   var LANG_OPTIONS = [
     ['auto', '🌍 Avtomatik (müştərinin dili)'], ['az', '🇦🇿 Azərbaycan'], ['tr', '🇹🇷 Türk'], ['en', '🇬🇧 İngilis'],
     ['de', '🇩🇪 Alman'], ['fr', '🇫🇷 Fransız'], ['es', '🇪🇸 İspan'], ['ru', '🇷🇺 Rus'],
@@ -14,6 +14,11 @@
     ['es', '🇪🇸 İspan', '¡Hola! 👋 ¿En qué puedo ayudarte?'],
     ['ru', '🇷🇺 Rus', 'Здравствуйте! 👋 Чем могу помочь?'],
   ];
+  var DAYS = [['mon', 'B.e'], ['tue', 'Ç.a'], ['wed', 'Ç'], ['thu', 'C.a'], ['fri', 'C'], ['sat', 'Ş'], ['sun', 'B']];
+  var CATS = { problem: 'Problem', complaint: 'Şikayət', sales_lead: 'Sifariş / lead', callback: 'Geri zəng', question: 'Sual', other: 'Digər' };
+  var URG = { low: 'Aşağı', normal: 'Normal', high: 'Yüksək' };
+  var ROLE_LABEL = { owner: 'Sahib', editor: 'Redaktor', viewer: 'İzləyici' };
+  var LANG_SHORT = { az: '🇦🇿 az', tr: '🇹🇷 tr', en: '🇬🇧 en', de: '🇩🇪 de', fr: '🇫🇷 fr', es: '🇪🇸 es', ru: '🇷🇺 ru' };
 
   // ---------- tiny DOM helper (textContent only — no innerHTML anywhere) ----------
   function h(tag, attrs) {
@@ -24,6 +29,7 @@
       if (v === null || v === undefined || v === false) return;
       if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
       else if (k === 'class') el.className = v;
+      else if (k === 'style') el.style.cssText = v; // CSSOM: allowed by the strict CSP (style attributes are not)
       else if (k === 'value') el.value = v;
       else if (k === 'checked') el.checked = !!v;
       else el.setAttribute(k, v === true ? '' : v);
@@ -35,7 +41,21 @@
     return el;
   }
   function mount(node) { app.replaceChildren(node); }
+  // replaceChildren that accepts nested arrays / strings / nulls (the native one does not flatten arrays)
+  function put(el) {
+    var kids = Array.prototype.slice.call(arguments, 1).flat(Infinity).filter(function (c) { return c !== null && c !== undefined && c !== false; })
+      .map(function (c) { return typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c; });
+    el.replaceChildren.apply(el, kids);
+  }
   function fmtDate(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; }
+  function can(min) { var r = { owner: 3, editor: 2, viewer: 1 }; return (r[state.role] || 0) >= r[min]; }
+  function opts(list, cur) {
+    return list.map(function (o) { return h('option', { value: o[0], selected: String(cur || '') === o[0] ? true : null }, o[1]); });
+  }
+  function qs(obj) {
+    return Object.keys(obj).filter(function (k) { return obj[k] !== '' && obj[k] !== undefined && obj[k] !== null; })
+      .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(obj[k]); }).join('&');
+  }
 
   function api(method, path, body) {
     var headers = { 'Content-Type': 'application/json' };
@@ -46,9 +66,21 @@
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
         if (r.status === 401 && path !== '/login' && path !== '/setup') { state.email = null; state.csrf = null; renderLogin(); }
-        if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+        if (!r.ok) { var err = new Error(data.error || ('HTTP ' + r.status)); err.data = data; throw err; }
         return data;
       });
+    });
+  }
+
+  function download(path, filename) {
+    return fetch('/admin/api' + path, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || 'HTTP ' + r.status); });
+      return r.blob();
+    }).then(function (b) {
+      var url = URL.createObjectURL(b);
+      var a = h('a', { href: url, download: filename });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
     });
   }
 
@@ -60,22 +92,38 @@
   function flash(container, text, ok) {
     var m = h('div', { class: 'msg ' + (ok ? 'ok' : 'err') }, text);
     container.prepend(m);
-    setTimeout(function () { m.remove(); }, 6000);
+    if (m.scrollIntoView) m.scrollIntoView({ block: 'nearest' });
+    setTimeout(function () { m.remove(); }, 7000);
   }
 
-  // ---------- Login ----------
+  function afterLogin(d) {
+    state.email = d.email; state.csrf = d.csrf; state.role = d.role || 'owner'; state.totp = !!d.totp;
+    loadSites();
+  }
+
+  // ---------- Login (with optional 2FA code) ----------
   function renderLogin() {
     var email = h('input', { type: 'email', required: true, autocomplete: 'username' });
     var pass = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+    var code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '7', placeholder: '123456' });
+    var codeBox = h('div', { class: 'hidden' }, h('label', null, '🔐 Autentifikator kodu (6 rəqəm)'), code);
     var card = h('form', { class: 'card login', onsubmit: function (e) {
       e.preventDefault();
-      api('POST', '/login', { email: email.value, password: pass.value }).then(function (d) {
-        state.email = d.email; state.csrf = d.csrf; loadSites();
-      }).catch(function (err) { flash(card, err.message); pass.value = ''; });
+      var body = { email: email.value, password: pass.value };
+      if (code.value) body.code = code.value;
+      api('POST', '/login', body).then(afterLogin).catch(function (err) {
+        if (err.data && err.data.need2fa) {
+          codeBox.classList.remove('hidden'); code.focus();
+          if (code.value) { flash(card, err.message); code.value = ''; }
+          return;
+        }
+        flash(card, err.message); pass.value = '';
+      });
     } },
       h('h2', null, '🔐 Admin girişi'),
       h('label', null, 'E-poçt'), email,
       h('label', null, 'Şifrə'), pass,
+      codeBox,
       h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'submit' }, 'Daxil ol')));
     mount(card);
   }
@@ -87,9 +135,8 @@
     var pass = h('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: '12' });
     var card = h('form', { class: 'card login', onsubmit: function (e) {
       e.preventDefault();
-      api('POST', '/setup', { token: token.value, email: email.value, password: pass.value }).then(function (d) {
-        state.email = d.email; state.csrf = d.csrf; loadSites();
-      }).catch(function (err) { flash(card, err.message); });
+      api('POST', '/setup', { token: token.value, email: email.value, password: pass.value }).then(afterLogin)
+        .catch(function (err) { flash(card, err.message); });
     } },
       h('h2', null, '🛠 İlk quraşdırma'),
       h('p', { class: 'hint' }, 'Hələ admin yoxdur. Serverdə təyin edilmiş SETUP_TOKEN kodunu daxil edib ilk admin hesabını yaradın.'),
@@ -100,43 +147,137 @@
     mount(card);
   }
 
+  // ---------- top bar with AI usage indicator ----------
+  function aiIndicator() {
+    var st = state.status;
+    if (!st) return null;
+    var ai = st.ai || {};
+    var lim = ai.dailyLimit || 0;
+    var pct = lim ? Math.min(100, Math.round(ai.calls * 100 / lim)) : 0;
+    var cls = pct >= 90 ? 'red' : pct >= 70 ? 'yellow' : 'green';
+    return h('span', { class: 'ai ' + (lim ? cls : ''), title: st.provider + ' · ' + st.model + ' · bu gün ' + ai.tokens + ' token' + (lim ? ' · limit təxminidir (AI_DAILY_CALL_LIMIT)' : '') },
+      '🧠 ' + st.provider + ': ', h('b', null, String(ai.calls)), lim ? ' / ~' + lim + ' sorğu bu gün' : ' sorğu bu gün',
+      lim ? h('span', { class: 'bar' }, h('i', { style: 'width:' + pct + '%' })) : null);
+  }
+  function loadStatus() {
+    return api('GET', '/status').then(function (d) { state.status = d; state.role = d.role; state.totp = d.totp; var el = app.querySelector('.top .ai-slot'); if (el) put(el, aiIndicator() || ''); }).catch(function () {});
+  }
+
   function topbar() {
     return h('div', { class: 'top' },
       h('h1', null, '🤖 Chatbot Admin'),
       h('div', { class: 'right' },
-        h('span', null, state.email),
-        h('button', { class: 'link', onclick: renderPassword }, 'Şifrəni dəyiş'),
+        h('span', { class: 'ai-slot' }, aiIndicator()),
+        h('span', null, state.email, ' ', h('span', { class: 'role' }, ROLE_LABEL[state.role] || state.role)),
+        can('owner') ? h('button', { class: 'link', onclick: renderTeam }, '👥 Komanda') : null,
+        h('button', { class: 'link', onclick: renderSecurity }, '🔐 Təhlükəsizlik'),
         h('button', { class: 'link', onclick: function () {
           api('POST', '/logout').finally(function () { state.csrf = null; renderLogin(); });
         } }, 'Çıxış')));
   }
+  function page(cards) { mount(h('div', null, topbar(), h('div', { class: 'wrap' }, cards))); }
 
-  function renderPassword() {
+  // ---------- security: password + 2FA ----------
+  function renderSecurity() {
     var cur = h('input', { type: 'password', autocomplete: 'current-password' });
     var nw = h('input', { type: 'password', autocomplete: 'new-password' });
-    var card = h('div', { class: 'card' },
-      h('h2', null, 'Şifrəni dəyiş'),
+    var pw = h('div', { class: 'card' },
+      h('h2', null, '🔑 Şifrəni dəyiş'),
       h('label', null, 'Cari şifrə'), cur,
       h('label', null, 'Yeni şifrə ', h('span', { class: 'hint' }, '(ən azı 12 simvol, hərf + rəqəm)')), nw,
       h('div', { class: 'actions' },
         h('button', { class: 'primary', onclick: function () {
           api('POST', '/password', { current: cur.value, next: nw.value })
-            .then(function () { flash(card, 'Şifrə dəyişdirildi', true); cur.value = nw.value = ''; })
-            .catch(function (e) { flash(card, e.message); });
-        } }, 'Yadda saxla'),
-        h('button', { onclick: loadSites }, 'Geri')));
-    mount(h('div', null, topbar(), h('div', { class: 'wrap' }, card)));
+            .then(function () { flash(pw, 'Şifrə dəyişdirildi. Digər cihazlardakı sessiyalar bağlandı.', true); cur.value = nw.value = ''; })
+            .catch(function (e) { flash(pw, e.message); });
+        } }, 'Yadda saxla')));
+
+    var tfa = h('div', { class: 'card' });
+    function drawTfa() {
+      if (state.totp) {
+        var p = h('input', { type: 'password', autocomplete: 'current-password' });
+        var c = h('input', { type: 'text', inputmode: 'numeric', maxlength: '7' });
+        put(tfa, h('h2', null, '📱 İki mərhələli giriş (2FA)'),
+          h('p', { class: 'okline' }, '✅ Aktivdir. Hər girişdə şifrədən əlavə telefonunuzdakı 6 rəqəmli kod soruşulur.'),
+          h('details', null, h('summary', null, 'Söndür'),
+            h('label', null, 'Şifrə'), p, h('label', null, 'Kod'), c,
+            h('div', { class: 'actions' }, h('button', { class: 'danger', onclick: function () {
+              api('POST', '/2fa/disable', { password: p.value, code: c.value }).then(function () { state.totp = false; drawTfa(); flash(tfa, '2FA söndürüldü', true); })
+                .catch(function (e) { flash(tfa, e.message); });
+            } }, '2FA-nı söndür'))));
+        return;
+      }
+      put(tfa, h('h2', null, '📱 İki mərhələli giriş (2FA)'),
+        h('p', null, 'Şifrəniz oğurlansa belə, telefonunuz olmadan heç kim panelə girə bilməz. Google Authenticator, Microsoft Authenticator və ya Authy tətbiqi lazımdır.'),
+        h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
+          api('POST', '/2fa/setup').then(function (d) {
+            var c = h('input', { type: 'text', inputmode: 'numeric', maxlength: '7', placeholder: '123456' });
+            put(tfa, h('h2', null, '📱 2FA quraşdırılması'),
+              h('ol', null,
+                h('li', null, 'Telefonda autentifikator tətbiqini açın → "+" → "Quraşdırma açarını daxil et" (Enter a setup key).'),
+                h('li', null, 'Hesab adı: "Chatbot Admin", açar:'),
+              ),
+              h('pre', { class: 'code big' }, d.secret),
+              h('p', { class: 'hint' }, 'Növ: vaxta əsaslanan (Time based). Bu açarı heç kimə göstərməyin. Telefonda açsanız bu link birbaşa tətbiqə əlavə edir: '),
+              h('a', { href: d.uri }, 'Autentifikatora əlavə et'),
+              h('label', null, '3. Tətbiqdə görünən 6 rəqəmli kodu yazın'), c,
+              h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
+                api('POST', '/2fa/enable', { code: c.value }).then(function () { state.totp = true; drawTfa(); flash(tfa, '✅ 2FA aktiv edildi', true); })
+                  .catch(function (e) { flash(tfa, e.message); });
+              } }, 'Aktiv et'), h('button', { onclick: drawTfa }, 'Ləğv et')));
+          }).catch(function (e) { flash(tfa, e.message); });
+        } }, '2FA-nı quraşdır')));
+    }
+    drawTfa();
+    page([h('div', { class: 'actions headrow' }, h('h2', { class: 'nomargin' }, 'Təhlükəsizlik'), h('button', { onclick: loadSites }, '← Geri')), pw, tfa]);
+  }
+
+  // ---------- team & roles ----------
+  function renderTeam() {
+    var list = h('div', null, h('p', null, 'Yüklənir…'));
+    var email = h('input', { type: 'email', autocomplete: 'off' });
+    var role = h('select', null, opts([['editor', 'Redaktor — ayarlar, bilik bazası, biletlər'], ['viewer', 'İzləyici — yalnız baxır'], ['owner', 'Sahib — hər şey (açarlar, silmə, komanda)']], 'editor'));
+    var pass = h('input', { type: 'text', autocomplete: 'off', placeholder: 'ən azı 12 simvol, hərf + rəqəm' });
+    var add = h('div', { class: 'card' },
+      h('h2', null, '➕ Komandaya üzv əlavə et'),
+      h('div', { class: 'row' }, h('div', null, h('label', null, 'E-poçt'), email), h('div', null, h('label', null, 'Rol'), role)),
+      h('label', null, 'Müvəqqəti şifrə ', h('span', { class: 'hint' }, '— üzvə özünüz çatdırın; ilk girişdən sonra "Təhlükəsizlik" bölməsindən dəyişsin')), pass,
+      h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
+        api('POST', '/team', { email: email.value, role: role.value, password: pass.value }).then(function () { email.value = pass.value = ''; flash(add, 'Üzv əlavə edildi', true); load(); })
+          .catch(function (e) { flash(add, e.message); });
+      } }, 'Əlavə et')));
+    function load() {
+      api('GET', '/team').then(function (d) {
+        put(list, h('table', null,
+          h('thead', null, h('tr', null, ['E-poçt', 'Rol', '2FA', 'Əlavə olunub', ''].map(function (t) { return h('th', null, t); }))),
+          h('tbody', null, d.members.map(function (m) {
+            var sel = h('select', { disabled: m.primary || m.me ? true : null, onchange: function () {
+              api('PATCH', '/team/' + m.id, { role: sel.value }).then(function () { flash(list, 'Rol dəyişdirildi', true); }).catch(function (e) { flash(list, e.message); load(); });
+            } }, opts([['owner', 'Sahib'], ['editor', 'Redaktor'], ['viewer', 'İzləyici']], m.role));
+            return h('tr', null, h('td', null, m.email, m.primary ? h('span', { class: 'hint' }, ' (əsas sahib)') : null, m.me ? h('span', { class: 'hint' }, ' (siz)') : null),
+              h('td', null, sel), h('td', null, m.totp_enabled ? '✅' : '—'), h('td', null, fmtDate(m.created_at)),
+              h('td', null, m.primary || m.me ? null : h('button', { class: 'danger', onclick: function () {
+                if (!confirm(m.email + ' komandadan silinsin?')) return;
+                api('DELETE', '/team/' + m.id).then(load).catch(function (e) { flash(list, e.message); });
+              } }, 'Sil')));
+          }))));
+      }).catch(function (e) { put(list, h('div', { class: 'msg err' }, e.message)); });
+    }
+    load();
+    page([h('div', { class: 'actions headrow' }, h('h2', { class: 'nomargin' }, '👥 Komanda və rollar'), h('button', { onclick: loadSites }, '← Geri')),
+      h('div', { class: 'card' }, h('h2', null, 'Üzvlər'), h('p', { class: 'hint' }, 'Komanda üzvləri sizin bütün saytlarınızı görür. Redaktor açarları dəyişə, sayt və ya məlumat silə, komandanı idarə edə bilməz.'), list), add]);
   }
 
   // ---------- Sites list ----------
   function loadSites() {
+    loadStatus();
     api('GET', '/sites').then(function (d) { state.sites = d.sites; renderSites(); }).catch(function () {});
   }
 
-  function renderSites(newSecret) {
+  function renderSites() {
     var name = h('input', { type: 'text', placeholder: 'məs. Mənim Saytım' });
     var origins = h('input', { type: 'text', placeholder: 'https://example.com, https://www.example.com' });
-    var createCard = h('div', { class: 'card' },
+    var createCard = can('owner') ? h('div', { class: 'card' },
       h('h2', null, '➕ Yeni sayt əlavə et'),
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Saytın adı'), name),
@@ -145,48 +286,50 @@
         api('POST', '/sites', { name: name.value, allowed_origins: origins.value })
           .then(function (d) { state.sites.unshift(d.site); openSite(d.site.id, d.secret_key); })
           .catch(function (e) { flash(createCard, e.message); });
-      } }, 'Yarat')));
+      } }, 'Yarat'))) : null;
 
     var list = h('div', { class: 'sites' }, state.sites.map(function (s) {
       return h('button', { class: 'site', onclick: function () { openSite(s.id); } },
         h('strong', null, s.name), h('br'),
         h('span', { class: 'muted' }, (s.allowed_origins[0] || 'domen yoxdur') + (s.active ? '' : ' • deaktiv')));
     }));
-    mount(h('div', null, topbar(), h('div', { class: 'wrap' },
-      createCard,
-      h('div', { class: 'card' }, h('h2', null, 'Saytlarım'), state.sites.length ? list : h('p', null, 'Hələ sayt yoxdur.')))));
+    var warn = state.status && !state.status.telegram && !state.status.smtp
+      ? h('div', { class: 'msg warn' }, '🔔 Bildirişlər hələ qurulmayıb: müştəri problem yazanda yalnız paneldə görünəcək. Sayt → Ayarlar → "Bildirişlər" bölməsindəki təlimata baxın.') : null;
+    page([warn, createCard, h('div', { class: 'card' }, h('h2', null, 'Saytlarım'), state.sites.length ? list : h('p', null, 'Hələ sayt yoxdur.'))]);
   }
 
   // ---------- Site detail ----------
   function openSite(id, newSecret) {
-    api('GET', '/sites/' + id).then(function (d) { state.site = d.site; state.tab = newSecret ? 'install' : state.tab || 'settings'; renderSite(newSecret); }).catch(showErr);
+    api('GET', '/sites/' + id).then(function (d) {
+      if (!state.site || state.site.id !== d.site.id) { state.tf = { status: 'open' }; state.cf = {}; state.testCid = null; state.testLog = []; state.faqDraft = null; }
+      state.site = d.site; state.tab = newSecret ? 'install' : state.tab || 'settings'; renderSite(newSecret);
+    }).catch(showErr);
   }
+
+  var TABS = [['settings', '⚙️ Ayarlar'], ['knowledge', '📚 Bilik bazası'], ['faq', '❓ Sual-cavab'], ['test', '🧪 Botu yoxla'], ['tickets', '🎫 Biletlər'],
+    ['chats', '💬 Söhbətlər'], ['unanswered', '🤷 Cavabsız suallar'], ['stats', '📊 Statistika'], ['install', '🔌 Quraşdırma']];
 
   function renderSite(newSecret) {
     var s = state.site;
-    var tabs = [['settings', '⚙️ Ayarlar'], ['knowledge', '📚 Bilik bazası'], ['install', '🔌 Quraşdırma'], ['tickets', '🎫 Biletlər'], ['chats', '💬 Söhbətlər']];
     var body = h('div');
-    var tabBar = h('div', { class: 'tabs' }, tabs.map(function (t) {
+    var tabBar = h('div', { class: 'tabs' }, TABS.map(function (t) {
       return h('button', { class: state.tab === t[0] ? 'active' : '', onclick: function () { state.tab = t[0]; renderSite(); } }, t[1]);
     }));
     var header = h('div', { class: 'card' },
       h('div', { class: 'actions headrow' },
-        h('h2', { class: 'nomargin' }, s.name),
+        h('h2', { class: 'nomargin' }, s.name, s.active ? null : h('span', { class: 'badge high' }, ' deaktiv')),
         h('button', { onclick: loadSites }, '← Bütün saytlar')),
       h('div', { class: 'stats' },
         h('span', { class: 'stat' }, h('b', null, (s.usage_today || {}).requests || 0), 'bu gün sorğu'),
         h('span', { class: 'stat' }, h('b', null, (s.usage_today || {}).tokens || 0), 'bu gün token / ' + s.daily_token_limit)),
+      !s.business_info && !s.knowledge && !(s.faq || []).length ? h('div', { class: 'msg warn' }, '⚠️ Biznes məlumatı və bilik bazası boşdur — bot heç bir suala cavab verə bilməyəcək. "📚 Bilik bazası" bölməsini doldurun.') : null,
       newSecret ? h('div', { class: 'secret' },
         h('strong', null, '⚠️ Gizli API açarı (yalnız bir dəfə göstərilir, təhlükəsiz yerdə saxlayın):'), h('br'),
         h('code', null, newSecret)) : null);
 
-    if (state.tab === 'settings') body.appendChild(settingsTab(s));
-    if (state.tab === 'knowledge') body.appendChild(knowledgeTab(s));
-    if (state.tab === 'install') body.appendChild(installTab(s));
-    if (state.tab === 'tickets') body.appendChild(ticketsTab(s));
-    if (state.tab === 'chats') body.appendChild(chatsTab(s));
-
-    mount(h('div', null, topbar(), h('div', { class: 'wrap' }, header, h('div', { class: 'card' }, tabBar, body))));
+    var fn = { settings: settingsTab, knowledge: knowledgeTab, faq: faqTab, test: testTab, tickets: ticketsTab, chats: chatsTab, unanswered: unansweredTab, stats: statsTab, install: installTab }[state.tab] || settingsTab;
+    body.appendChild(fn(s));
+    page([header, h('div', { class: 'card' }, tabBar, body)]);
   }
 
   function save(card, patch) {
@@ -195,19 +338,23 @@
       state.site = d.site; state.site.usage_today = usage;
       renderSite();
       flash(app.querySelector('.wrap > .card:last-child') || card, 'Yadda saxlanıldı ✓', true);
-    }).catch(function (e) { flash(card, e.message); });
+      return true;
+    }).catch(function (e) { flash(card, e.message); return false; });
   }
+  function saveBtn(onclick, label) { return can('editor') ? h('button', { class: 'primary', onclick: onclick }, label || 'Yadda saxla') : h('span', { class: 'hint' }, '👁 Yalnız baxış rejimi'); }
 
+  // ---------- Settings (+ live widget preview, working hours, notifications) ----------
   function settingsTab(s) {
     var st = s.settings;
+    var wh = st.workingHours || {};
     var f = {
       name: h('input', { type: 'text', value: s.name }),
       origins: h('textarea', { rows: 3, value: s.allowed_origins.join('\n') }),
       botName: h('input', { type: 'text', value: st.botName }),
       welcome: h('input', { type: 'text', value: st.welcomeMessage }),
       color: h('input', { type: 'color', value: st.primaryColor }),
-      position: h('select', null, h('option', { value: 'right' }, 'Sağ'), h('option', { value: 'left' }, 'Sol')),
-      language: h('select', null, LANG_OPTIONS.map(function (o) { return h('option', { value: o[0] }, o[1]); })),
+      position: h('select', null, opts([['right', 'Sağ'], ['left', 'Sol']], st.position)),
+      language: h('select', null, opts(LANG_OPTIONS, st.language || 'auto')),
       moderation: h('input', { type: 'checkbox', checked: st.moderation }),
       active: h('input', { type: 'checkbox', checked: s.active }),
       limit: h('input', { type: 'number', value: s.daily_token_limit, min: 1000 }),
@@ -215,38 +362,104 @@
       email: h('input', { type: 'email', value: st.notifyEmail }),
       webhook: h('input', { type: 'url', value: st.webhookUrl, placeholder: 'https://...' }),
       webhookSecret: h('input', { type: 'password', value: st.webhookSecret, autocomplete: 'off' }),
+      whOn: h('input', { type: 'checkbox', checked: wh.enabled }),
+      whTz: h('input', { type: 'text', value: wh.timezone || 'Asia/Baku', placeholder: 'Asia/Baku' }),
+      whFrom: h('input', { type: 'time', value: wh.from || '09:00' }),
+      whTo: h('input', { type: 'time', value: wh.to || '18:00' }),
+      whMsg: h('input', { type: 'text', value: wh.offlineMessage || '', placeholder: 'məs. Hazırda iş saatı deyil. Nömrənizi qoyun, səhər sizə zəng edək.' }),
     };
-    f.position.value = st.position;
-    f.language.value = st.language || 'auto';
+    var dayBoxes = DAYS.map(function (d) { return h('input', { type: 'checkbox', checked: (wh.days || ['mon', 'tue', 'wed', 'thu', 'fri']).indexOf(d[0]) >= 0, 'data-day': d[0] }); });
     var wm = st.welcomeMessages || {};
     var wmInputs = {};
     WELCOME_LANGS.forEach(function (l) { wmInputs[l[0]] = h('input', { type: 'text', value: wm[l[0]] || '', placeholder: l[2] }); });
+
+    // live preview of the widget
+    var pvName = h('strong'), pvWelcome = h('div', { class: 'pv-msg' }), pvHead = h('div', { class: 'pv-head' }, h('span', { class: 'pv-av' }, '💬'), pvName, h('span', { class: 'pv-x' }, '✕'));
+    var pvBtn = h('div', { class: 'pv-btn' }, '💬');
+    var pvPanel = h('div', { class: 'pv-panel' }, pvHead, h('div', { class: 'pv-body' }, pvWelcome, h('div', { class: 'pv-msg user' }, 'Qiymətləriniz nədir?')), h('div', { class: 'pv-input' }, 'Mesajınızı yazın…'));
+    var preview = h('div', { class: 'pv' }, pvPanel, pvBtn);
+    function updatePreview() {
+      pvName.textContent = f.botName.value || 'Köməkçi';
+      pvWelcome.textContent = f.welcome.value || 'Salam! 👋 Sizə necə kömək edə bilərəm?';
+      pvHead.style.background = f.color.value; pvBtn.style.background = f.color.value;
+      preview.className = 'pv ' + (f.position.value === 'left' ? 'left' : 'right');
+      preview.querySelector('.pv-msg.user').style.background = f.color.value;
+    }
+    [f.botName, f.welcome, f.color, f.position].forEach(function (el) { el.addEventListener('input', updatePreview); el.addEventListener('change', updatePreview); });
+    updatePreview();
+
+    // Telegram setup assistant
+    var tgBox = h('div', { class: 'tgbox' });
+    var stt = state.status || {};
+    if (!stt.telegram) {
+      tgBox.appendChild(h('details', { class: 'guide' }, h('summary', null, '📲 Telegram bildirişini necə qurum? (pulsuz, 5 dəqiqə)'),
+        h('ol', null,
+          h('li', null, 'Telegram-da @BotFather-ı açın, /newbot yazın, bota ad verin. BotFather sizə "token" verəcək (məs. 123456:ABC...).'),
+          h('li', null, 'Vercel → layihə "secure-chatbot" → Settings → Environment Variables → Add: Key = TELEGRAM_BOT_TOKEN, Value = token. "Sensitive" seçin, Production + Preview.'),
+          h('li', null, 'Deployments → son deploy → "Redeploy".'),
+          h('li', null, 'Telegram-da öz botunuzu tapın və ona /start yazın.'),
+          h('li', null, 'Bu səhifəyə qayıdın və "Chat ID-ni tap" düyməsini basın — ID avtomatik yazılacaq. Sonra "Yadda saxla" və "Test bildirişi göndər".')),
+        h('p', { class: 'hint' }, 'Status: serverdə TELEGRAM_BOT_TOKEN hələ yoxdur.')));
+    } else {
+      var found = h('div');
+      tgBox.appendChild(h('div', { class: 'okline' }, '✅ Telegram bot serverdə qoşulub. ', h('span', { class: 'tg-user' })));
+      api('GET', '/telegram/info').then(function (d) {
+        var el = tgBox.querySelector('.tg-user');
+        if (el) el.textContent = d.username ? 'Bot: @' + d.username + ' — ona Telegram-da /start yazın, sonra "Chat ID-ni tap".' : (d.error || '');
+      }).catch(function () {});
+      if (can('editor')) tgBox.appendChild(h('div', { class: 'actions' }, h('button', { onclick: function () {
+        api('GET', '/telegram/chats').then(function (d) {
+          if (!d.chats.length) { put(found, h('p', { class: 'hint' }, 'Heç bir mesaj tapılmadı. Botunuza Telegram-da /start yazın və yenidən basın.')); return; }
+          put(found, h('p', { class: 'hint' }, 'Seçin:'), d.chats.map(function (c) {
+            return h('button', { class: 'chip', onclick: function () { f.tg.value = c.id; flash(card, 'Chat ID yazıldı: ' + c.id + ' — indi "Yadda saxla" basın.', true); } }, (c.name || c.type) + ' (' + c.id + ')');
+          }));
+        }).catch(function (e) { flash(card, e.message); });
+      } }, '🔎 Chat ID-ni tap'), found));
+    }
+
     var card = h('div', null,
-      h('div', { class: 'row' },
-        h('div', null, h('label', null, 'Saytın adı'), f.name),
-        h('div', null, h('label', null, 'Bot adı'), f.botName)),
-      h('label', null, 'İcazəli domenlər ', h('span', { class: 'hint' }, '— widget yalnız bu ünvanlarda açılır (hər sətirdə bir; https://*.example.com dəstəklənir)')), f.origins,
-      h('label', null, 'Salamlama mesajı (Azərbaycan dili)'), f.welcome,
-      h('details', { class: 'langs' },
-        h('summary', null, '🌍 Digər dillərdə salamlama mesajı (boş qalsa, həmin dildə standart salamlama göstərilir)'),
-        WELCOME_LANGS.map(function (l) { return h('div', null, h('label', null, l[1]), wmInputs[l[0]]); })),
-      h('div', { class: 'row' },
-        h('div', null, h('label', null, 'Rəng'), f.color),
-        h('div', null, h('label', null, 'Mövqe'), f.position)),
+      h('div', { class: 'split' },
+        h('div', null,
+          h('div', { class: 'row' },
+            h('div', null, h('label', null, 'Saytın adı'), f.name),
+            h('div', null, h('label', null, 'Bot adı'), f.botName)),
+          h('label', null, 'İcazəli domenlər ', h('span', { class: 'hint' }, '— widget yalnız bu ünvanlarda açılır (hər sətirdə bir; https://*.example.com dəstəklənir)')), f.origins,
+          h('label', null, 'Salamlama mesajı (Azərbaycan dili)'), f.welcome,
+          h('details', { class: 'langs' },
+            h('summary', null, '🌍 Digər dillərdə salamlama mesajı (boş qalsa, həmin dildə standart salamlama göstərilir)'),
+            WELCOME_LANGS.map(function (l) { return h('div', null, h('label', null, l[1]), wmInputs[l[0]]); })),
+          h('div', { class: 'row' },
+            h('div', null, h('label', null, 'Rəng'), f.color),
+            h('div', null, h('label', null, 'Mövqe'), f.position))),
+        h('div', null, h('label', null, '👁 Canlı önizləmə'), preview, h('p', { class: 'hint' }, 'Dəyişikliklər burada dərhal görünür; saytda "Yadda saxla"dan sonra.'))),
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Cavab dili ', h('span', { class: 'hint' }, '(Avtomatik = müştəri hansı dildə yazırsa)')), f.language),
         h('div', null, h('label', null, 'Gündəlik token limiti ', h('span', { class: 'hint' }, '(xərcə nəzarət)')), f.limit)),
       h('label', { class: 'check' }, f.moderation, 'Moderasiya — zərərli məzmunu bloklayır (yalnız OpenAI ilə işləyir; Gemini-də avtomatik sönülüdür)'),
-      h('label', { class: 'check' }, f.active, 'Aktiv'),
+      h('label', { class: 'check' }, f.active, 'Aktiv ', h('span', { class: 'hint' }, '— söndürsəniz widget-də "chat müvəqqəti söndürülüb" yazılır, API "deactivated" qaytarır')),
+
+      h('h3', null, '🕘 İş saatları'),
+      h('label', { class: 'check' }, f.whOn, 'İş saatlarını aktiv et ', h('span', { class: 'hint' }, '— iş saatından kənar widget "oflayn" görünür, bot operatorun olmadığını deyib ad və telefon toplayır')),
+      h('div', { class: 'days' }, DAYS.map(function (d, i) { return h('label', { class: 'check day' }, dayBoxes[i], d[1]); })),
+      h('div', { class: 'row3' },
+        h('div', null, h('label', null, 'Başlayır'), f.whFrom),
+        h('div', null, h('label', null, 'Bitir'), f.whTo),
+        h('div', null, h('label', null, 'Saat qurşağı'), f.whTz)),
+      h('label', null, 'Oflayn mesajı ', h('span', { class: 'hint' }, '(boş qalsa, müştərinin dilində standart mesaj)')), f.whMsg,
+
       h('h3', null, '🔔 Bildirişlər — müştəri problemi / sifariş olduqda dərhal xəbər alın'),
+      h('div', { class: 'chips' },
+        h('span', { class: 'badge ' + (stt.telegram ? 'low' : 'high') }, 'Telegram: ' + (stt.telegram ? 'qoşulub' : 'qurulmayıb')),
+        h('span', { class: 'badge ' + (stt.smtp ? 'low' : 'high') }, 'E-poçt (SMTP): ' + (stt.smtp ? 'qoşulub' : 'qurulmayıb'))),
+      tgBox,
       h('div', { class: 'row' },
-        h('div', null, h('label', null, 'Telegram chat ID ', h('span', { class: 'hint' }, '(serverdə TELEGRAM_BOT_TOKEN lazımdır)')), f.tg),
-        h('div', null, h('label', null, 'E-poçt ', h('span', { class: 'hint' }, '(serverdə SMTP lazımdır)')), f.email)),
+        h('div', null, h('label', null, 'Telegram chat ID'), f.tg),
+        h('div', null, h('label', null, 'E-poçt ', h('span', { class: 'hint' }, '(serverdə SMTP_HOST, SMTP_USER, SMTP_PASS lazımdır)')), f.email)),
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Webhook URL ', h('span', { class: 'hint' }, '(HMAC imzalı POST)')), f.webhook),
         h('div', null, h('label', null, 'Webhook sirri'), f.webhookSecret)),
       h('div', { class: 'actions' },
-        h('button', { class: 'primary', onclick: function () {
+        saveBtn(function () {
           save(card, {
             name: f.name.value, allowed_origins: f.origins.value, daily_token_limit: Number(f.limit.value), active: f.active.checked,
             settings: {
@@ -254,40 +467,362 @@
               language: f.language.value, moderation: f.moderation.checked,
               welcomeMessages: Object.keys(wmInputs).reduce(function (acc, k) { acc[k] = wmInputs[k].value; return acc; }, {}),
               notifyTelegramChatId: f.tg.value, notifyEmail: f.email.value, webhookUrl: f.webhook.value, webhookSecret: f.webhookSecret.value,
+              workingHours: {
+                enabled: f.whOn.checked, timezone: f.whTz.value.trim(), from: f.whFrom.value, to: f.whTo.value, offlineMessage: f.whMsg.value,
+                days: dayBoxes.filter(function (b) { return b.checked; }).map(function (b) { return b.getAttribute('data-day'); }),
+              },
             },
           });
-        } }, 'Yadda saxla'),
-        h('button', { onclick: function () {
+        }),
+        can('editor') ? h('button', { onclick: function () {
           api('POST', '/sites/' + s.id + '/test-notify').then(function (d) {
-            flash(card, 'Nəticə: ' + Object.keys(d.results).map(function (k) { return k + '=' + d.results[k]; }).join(', '), true);
+            var names = { telegram: 'Telegram', email: 'E-poçt', webhook: 'Webhook' }, words = { sent: '✅ göndərildi', skipped: '— qurulmayıb', error: '❌ xəta' };
+            flash(card, 'Nəticə: ' + Object.keys(d.results).map(function (k) { return names[k] + ' ' + (words[d.results[k]] || d.results[k]); }).join(', '), true);
           }).catch(function (e) { flash(card, e.message); });
-        } }, 'Test bildirişi göndər'),
-        h('button', { class: 'danger', onclick: function () {
+        } }, 'Test bildirişi göndər') : null,
+        can('owner') ? h('button', { class: 'danger', onclick: function () {
           if (!confirm('"' + s.name + '" saytını və bütün söhbətlərini silmək istədiyinizə əminsiniz?')) return;
           api('DELETE', '/sites/' + s.id).then(loadSites).catch(function (e) { flash(card, e.message); });
-        } }, 'Saytı sil')));
+        } }, 'Saytı sil') : null));
     return card;
   }
 
+  // ---------- Knowledge base (+ import from website) ----------
   function knowledgeTab(s) {
     var biz = h('textarea', { value: s.business_info, placeholder: 'Məs: Biz Bakıda veb-sayt hazırlanması, SEO və rəqəmsal marketinq xidmətləri göstəririk. İş saatları: B.e–Cümə 09:00–18:00. Telefon: ...' });
     var kb = h('textarea', { class: 'big', value: s.knowledge, placeholder: 'Xidmətlər, qiymətlər, FAQ, çatdırılma/qaytarma qaydaları, tez-tez rast gəlinən problemlər və həlləri...\n\nParagrafları boş sətirlə ayırın.' });
+    var counter = h('span', { class: 'hint' });
+    function count() { counter.textContent = kb.value.length.toLocaleString() + ' / 500 000 simvol'; }
+    kb.addEventListener('input', count); count();
     var file = h('input', { type: 'file', accept: '.txt,.md,.csv,.json', onchange: function () {
       var fl = file.files[0];
       if (!fl) return;
       if (fl.size > 500000) { flash(card, 'Fayl 500 KB-dan böyükdür'); return; }
-      fl.text().then(function (t) { kb.value = (kb.value ? kb.value + '\n\n' : '') + t; });
+      fl.text().then(function (t) { kb.value = (kb.value ? kb.value + '\n\n' : '') + t; count(); });
     } });
+    var url = h('input', { type: 'url', placeholder: (s.allowed_origins[0] || 'https://example.com') });
+    var pages = h('select', null, opts([['1', 'Yalnız bu səhifə'], ['5', '5 səhifəyə qədər'], ['10', '10 səhifəyə qədər'], ['15', '15 səhifəyə qədər']], '5'));
+    var result = h('div');
+    var importBtn = h('button', { onclick: function () {
+      importBtn.disabled = true; importBtn.textContent = '⏳ Yüklənir… (1 dəqiqəyə qədər)';
+      api('POST', '/sites/' + s.id + '/import-url', { url: url.value || s.allowed_origins[0] || '', maxPages: Number(pages.value) }).then(function (d) {
+        kb.value = (kb.value ? kb.value + '\n\n' : '') + d.text; count();
+        put(result, h('div', { class: 'msg ok' }, '✅ ' + d.pages.length + ' səhifə əlavə edildi (' + d.text.length.toLocaleString() + ' simvol). Mətni yoxlayın, lazımsız hissələri silin və "Yadda saxla" basın.'),
+          h('ul', { class: 'hint' }, d.pages.map(function (p) { return h('li', null, (p.title || p.url) + ' — ' + p.url); })),
+          d.errors && d.errors.length ? h('details', { class: 'hint' }, h('summary', null, d.errors.length + ' səhifə açılmadı'), d.errors.map(function (e) { return h('div', null, e); })) : null);
+      }).catch(function (e) { put(result, h('div', { class: 'msg err' }, e.message)); })
+        .finally(function () { importBtn.disabled = false; importBtn.textContent = '🌐 Saytdan idxal et'; });
+    } }, '🌐 Saytdan idxal et');
     var card = h('div', null,
       h('label', null, 'Biznes haqqında qısa təsvir ', h('span', { class: 'hint' }, '— hər cavabda bota verilir: nə edirsiniz, kimlərə, harada, əlaqə')), biz,
-      h('label', null, 'Bilik bazası ', h('span', { class: 'hint' }, '— bot sualla uyğun hissələri avtomatik tapır (maks. 500 000 simvol)')), kb,
+      can('editor') ? h('div', { class: 'importbox' },
+        h('label', null, '🌐 Saytınızdan avtomatik məlumat yığ ', h('span', { class: 'hint' }, '— səhifələrin mətni aşağıdakı bilik bazasına əlavə olunur')),
+        h('div', { class: 'row' }, url, pages),
+        h('div', { class: 'actions' }, importBtn), result) : null,
+      h('label', null, 'Bilik bazası ', h('span', { class: 'hint' }, '— bot sualla uyğun hissələri avtomatik tapır. '), counter), kb,
       h('label', null, 'Və ya mətn faylı əlavə et (.txt, .md)'), file,
-      h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
-        save(card, { business_info: biz.value, knowledge: kb.value });
-      } }, 'Yadda saxla')));
+      h('div', { class: 'actions' }, saveBtn(function () { save(card, { business_info: biz.value, knowledge: kb.value }); })));
     return card;
   }
 
+  // ---------- FAQ editor ----------
+  function faqTab(s) {
+    var items = state.faqDraft || (s.faq || []).map(function (f) { return { q: f.q, a: f.a }; });
+    state.faqDraft = items;
+    var search = h('input', { type: 'search', placeholder: '🔎 Axtar…' });
+    var listBox = h('div');
+    function draw() {
+      var term = search.value.toLowerCase();
+      put(listBox, items.length ? items.map(function (it, i) {
+        if (term && (it.q + ' ' + it.a).toLowerCase().indexOf(term) < 0) return null;
+        var q = h('input', { type: 'text', value: it.q, placeholder: 'Sual — məs. Çatdırılma neçə günə olur?', oninput: function () { it.q = q.value; } });
+        var a = h('textarea', { rows: 3, value: it.a, placeholder: 'Cavab — məs. Bakı daxili 1 gün, regionlara 2–3 gün.', oninput: function () { it.a = a.value; } });
+        return h('div', { class: 'faq' }, h('div', { class: 'faq-n' }, String(i + 1)), h('div', { class: 'faq-f' }, q, a),
+          can('editor') ? h('button', { class: 'danger small', title: 'Sil', onclick: function () { items.splice(i, 1); draw(); } }, '✕') : null);
+      }) : h('p', { class: 'hint' }, 'Hələ sual-cavab yoxdur. "➕ Sual əlavə et" basın.'));
+    }
+    search.addEventListener('input', draw);
+    draw();
+    var card = h('div', null,
+      h('p', null, 'Ən çox verilən sualları burada ayrı-ayrı yazın — bot onları bilik bazasının bir hissəsi kimi istifadə edir. Ümumi mətn yazmaqdan daha dəqiq nəticə verir.'),
+      h('div', { class: 'actions' }, search, can('editor') ? h('button', { onclick: function () { items.unshift({ q: '', a: '' }); search.value = ''; draw(); var first = listBox.querySelector('input'); if (first) first.focus(); } }, '➕ Sual əlavə et') : null),
+      listBox,
+      h('div', { class: 'actions' }, saveBtn(function () {
+        var clean = items.filter(function (it) { return it.q.trim() || it.a.trim(); });
+        save(card, { faq: clean }).then(function (ok) { if (ok) state.faqDraft = null; });
+      }, 'Yadda saxla (' + items.length + ')')));
+    return card;
+  }
+
+  // ---------- Test the bot ----------
+  function testTab(s) {
+    var log = h('div', { class: 'chatlog testlog' });
+    var input = h('textarea', { rows: 2, placeholder: 'Müştəri kimi yazın… (Enter — göndər)' });
+    var sendBtn = h('button', { class: 'primary' }, 'Göndər');
+    function drawLog() {
+      put(log, state.testLog.length ? state.testLog.map(function (m) { return h('div', { class: 'm ' + m.role }, m.text); })
+        : h('p', { class: 'hint' }, 'Bot saxlanılmış ayarlar və bilik bazası ilə cavab verir. Bu söhbətlər statistikaya düşmür ("Söhbətlər → Kanal: Test" filtrində görünür).'));
+      log.scrollTop = log.scrollHeight;
+    }
+    function send() {
+      var text = input.value.trim();
+      if (!text) return;
+      input.value = ''; sendBtn.disabled = true;
+      state.testLog.push({ role: 'user', text: text }); state.testLog.push({ role: 'assistant pending', text: '…' }); drawLog();
+      api('POST', '/sites/' + s.id + '/test-chat', { message: text, conversation_id: state.testCid }).then(function (d) {
+        state.testCid = d.conversation_id;
+        state.testLog.pop();
+        state.testLog.push({ role: 'assistant', text: d.reply + (d.ticket_id ? '\n\n🎫 Bilet #' + d.ticket_id + ' yaradıldı' : '') });
+        loadStatus();
+      }).catch(function (e) { state.testLog.pop(); state.testLog.push({ role: 'err', text: e.message }); })
+        .finally(function () { sendBtn.disabled = false; drawLog(); input.focus(); });
+    }
+    sendBtn.addEventListener('click', send);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+    drawLog();
+    if (!can('editor')) return h('p', { class: 'hint' }, 'İzləyici rolu botu yoxlaya bilməz.');
+    return h('div', null, log, h('div', { class: 'composer' }, input, sendBtn),
+      h('div', { class: 'actions' }, h('button', { onclick: function () { state.testCid = null; state.testLog = []; drawLog(); } }, '🔄 Yeni söhbət'),
+        h('span', { class: 'hint' }, 'Ayarı dəyişdinizsə, əvvəlcə "Yadda saxla" basın, sonra burada yoxlayın.')));
+  }
+
+  // ---------- Tickets: filters, bulk actions, detail with notes & replies ----------
+  function ticketsTab(s) {
+    var tf = state.tf;
+    var f = {
+      q: h('input', { type: 'search', value: tf.q || '', placeholder: '🔎 Xülasə, ad, telefon, #ID' }),
+      status: h('select', null, opts([['', 'Hamısı'], ['open', 'Açıq'], ['closed', 'Bağlı']], tf.status)),
+      category: h('select', null, opts([['', 'Bütün növlər']].concat(Object.keys(CATS).map(function (k) { return [k, CATS[k]]; })), tf.category)),
+      urgency: h('select', null, opts([['', 'Bütün təcililik'], ['high', 'Yüksək'], ['normal', 'Normal'], ['low', 'Aşağı']], tf.urgency)),
+      from: h('input', { type: 'date', value: tf.from || '' }),
+      to: h('input', { type: 'date', value: tf.to || '' }),
+      archived: h('select', null, opts([['0', 'Arxivsiz'], ['1', 'Arxiv'], ['all', 'Hamısı']], tf.archived || '0')),
+    };
+    function read() { Object.keys(f).forEach(function (k) { tf[k] = f[k].value; }); }
+    var listBox = h('div', null, h('p', null, 'Yüklənir…'));
+    var detail = h('div');
+    var selected = {};
+    function bulk(action) {
+      var ids = Object.keys(selected).filter(function (k) { return selected[k]; }).map(Number);
+      if (!ids.length) { flash(listBox, 'Əvvəlcə biletləri seçin'); return; }
+      if (action === 'delete' && !confirm(ids.length + ' bilet həmişəlik silinsin?')) return;
+      api('POST', '/sites/' + s.id + '/tickets/bulk', { ids: ids, action: action }).then(function () { load(); }).catch(function (e) { flash(listBox, e.message); });
+    }
+    function load() {
+      read(); selected = {};
+      api('GET', '/sites/' + s.id + '/tickets?' + qs(tf)).then(function (d) {
+        if (!d.tickets.length) { put(listBox, h('p', null, 'Bu filtrə uyğun bilet yoxdur.')); return; }
+        var all = h('input', { type: 'checkbox', onchange: function () { listBox.querySelectorAll('tbody input[type=checkbox]').forEach(function (c) { c.checked = all.checked; c.dispatchEvent(new Event('change')); }); } });
+        put(listBox, 
+          h('div', { class: 'hint' }, 'Tapıldı: ' + d.total + (d.total > d.tickets.length ? ' (ilk ' + d.tickets.length + ' göstərilir)' : '')),
+          h('table', null,
+            h('thead', null, h('tr', null, h('th', null, can('editor') ? all : null), ['#', 'Tarix', 'Növ', 'Təcililik', 'Xülasə', 'Müştəri', 'Status', ''].map(function (t) { return h('th', null, t); }))),
+            h('tbody', null, d.tickets.map(function (t) {
+              return h('tr', { class: t.archived ? 'archived' : '' },
+                h('td', null, can('editor') ? h('input', { type: 'checkbox', onchange: function (e) { selected[t.id] = e.target.checked; } }) : null),
+                h('td', null, t.id), h('td', null, fmtDate(t.created_at)), h('td', null, CATS[t.category] || t.category),
+                h('td', null, h('span', { class: 'badge ' + t.urgency }, URG[t.urgency] || t.urgency)),
+                h('td', null, t.summary, t.notes_count ? h('div', { class: 'hint' }, '📝 ' + t.notes_count + ' qeyd') : null),
+                h('td', null, t.customer_name || '', t.customer_contact ? h('div', null, t.customer_contact) : null),
+                h('td', null, h('span', { class: 'badge ' + (t.status === 'open' ? 'open' : '') }, t.status === 'open' ? 'Açıq' : 'Bağlı'), t.archived ? h('div', { class: 'hint' }, 'arxivdə') : null),
+                h('td', null, h('button', { onclick: function () { openTicket(t.id); } }, 'Aç')));
+            }))));
+      }).catch(function (e) { put(listBox, h('div', { class: 'msg err' }, e.message)); });
+    }
+    function openTicket(tid) {
+      api('GET', '/sites/' + s.id + '/tickets/' + tid).then(function (d) {
+        var t = d.ticket;
+        var text = h('textarea', { rows: 3, placeholder: 'Daxili qeyd (yalnız komanda görür) və ya müştəriyə cavab…' });
+        var notes = d.notes.map(function (n) {
+          var del = n.delivery ? ' — ' + [n.delivery.chat === 'saved' ? 'chat-a yazıldı' : null, n.delivery.email === 'sent' ? 'e-poçt göndərildi' : n.delivery.email === 'error' ? 'e-poçt xətası' : null].filter(Boolean).join(', ') : '';
+          return h('div', { class: 'note ' + n.kind }, h('div', { class: 'hint' }, (n.kind === 'reply' ? '↩️ Müştəriyə cavab' : '📝 Qeyd') + ' · ' + n.author + ' · ' + fmtDate(n.created_at) + del), n.body);
+        });
+        function post(kind) {
+          if (!text.value.trim()) return;
+          if (kind === 'reply' && !confirm('Bu mətn müştəriyə göndərilsin?' + (d.can_email ? ' (e-poçtla da)' : ''))) return;
+          api('POST', '/sites/' + s.id + '/tickets/' + t.id + '/notes', { kind: kind, body: text.value }).then(function () { openTicket(t.id); load(); })
+            .catch(function (e) { flash(detail, e.message); });
+        }
+        put(detail, h('div', { class: 'card inner' },
+          h('div', { class: 'actions headrow' }, h('h3', { class: 'nomargin' }, '🎫 Bilet #' + t.id + ' — ' + (CATS[t.category] || t.category)),
+            h('button', { onclick: function () { put(detail); } }, '✕ Bağla')),
+          h('p', null, h('b', null, 'Xülasə: '), t.summary),
+          h('p', null, h('b', null, 'Müştəri: '), (t.customer_name || '—') + ' · ' + (t.customer_contact || 'əlaqə yoxdur'), ' · ', h('b', null, 'Tarix: '), fmtDate(t.created_at)),
+          d.messages.length ? h('details', null, h('summary', null, '💬 Söhbət (' + d.messages.length + ' mesaj)'), h('div', { class: 'chatlog' }, d.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); }))) : null,
+          h('h3', null, 'Qeydlər və cavablar'), notes.length ? notes : h('p', { class: 'hint' }, 'Hələ yoxdur.'),
+          can('editor') ? h('div', null, text,
+            h('div', { class: 'actions' },
+              h('button', { onclick: function () { post('note'); } }, '📝 Qeyd əlavə et'),
+              h('button', { class: 'primary', onclick: function () { post('reply'); } }, '↩️ Müştəriyə cavab göndər'),
+              h('button', { onclick: function () {
+                api('PATCH', '/sites/' + s.id + '/tickets/' + t.id, { status: t.status === 'open' ? 'closed' : 'open' }).then(function () { openTicket(t.id); load(); }).catch(showErr);
+              } }, t.status === 'open' ? '✔ Bağla' : '↺ Yenidən aç'),
+              h('button', { onclick: function () {
+                api('PATCH', '/sites/' + s.id + '/tickets/' + t.id, { archived: !t.archived }).then(function () { openTicket(t.id); load(); }).catch(showErr);
+              } }, t.archived ? '📤 Arxivdən çıxar' : '🗄 Arxivlə'),
+              can('owner') ? h('button', { class: 'danger', onclick: function () {
+                if (!confirm('Bilet #' + t.id + ' həmişəlik silinsin?')) return;
+                api('DELETE', '/sites/' + s.id + '/tickets/' + t.id).then(function () { put(detail); load(); }).catch(showErr);
+              } }, '🗑 Sil') : null),
+            h('p', { class: 'hint' }, 'Cavab müştərinin chat tarixçəsinə yazılır (müştəri 12 saat ərzində widget-i yenidən açsa görəcək)' + (d.can_email ? ' və e-poçtuna göndərilir.' : '. E-poçtla göndərmək üçün müştərinin əlaqəsi e-poçt olmalı və serverdə SMTP qurulmalıdır.'))) : null));
+        detail.scrollIntoView({ behavior: 'smooth' });
+      }).catch(showErr);
+    }
+    f.q.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+    ['status', 'category', 'urgency', 'archived', 'from', 'to'].forEach(function (k) { f[k].addEventListener('change', load); });
+    load();
+    return h('div', null,
+      h('div', { class: 'filters' }, f.q, f.status, f.category, f.urgency, f.from, f.to, f.archived,
+        h('button', { onclick: load }, 'Axtar'),
+        h('button', { onclick: function () { read(); download('/sites/' + s.id + '/export/tickets?' + qs(tf), 'biletler.csv').catch(showErr); } }, '⬇ CSV / Excel')),
+      can('editor') ? h('div', { class: 'actions bulk' }, h('span', { class: 'hint' }, 'Seçilənlər:'),
+        h('button', { onclick: function () { bulk('close'); } }, '✔ Bağla'), h('button', { onclick: function () { bulk('open'); } }, '↺ Aç'),
+        h('button', { onclick: function () { bulk('archive'); } }, '🗄 Arxivlə'), h('button', { onclick: function () { bulk('unarchive'); } }, '📤 Arxivdən çıxar'),
+        can('owner') ? h('button', { class: 'danger', onclick: function () { bulk('delete'); } }, '🗑 Sil') : null) : null,
+      listBox, detail);
+  }
+
+  // ---------- Conversations: filters, bulk actions, GDPR erase ----------
+  function chatsTab(s) {
+    var cf = state.cf;
+    var f = {
+      q: h('input', { type: 'search', value: cf.q || '', placeholder: '🔎 Mesaj mətnində axtar' }),
+      channel: h('select', null, opts([['', 'Bütün kanallar'], ['widget', 'Widget'], ['api', 'API'], ['test', 'Test (panel)']], cf.channel)),
+      lang: h('select', null, opts([['', 'Bütün dillər']].concat(Object.keys(LANG_SHORT).map(function (k) { return [k, LANG_SHORT[k]]; })), cf.lang)),
+      from: h('input', { type: 'date', value: cf.from || '' }),
+      to: h('input', { type: 'date', value: cf.to || '' }),
+      archived: h('select', null, opts([['0', 'Arxivsiz'], ['1', 'Arxiv'], ['all', 'Hamısı']], cf.archived || '0')),
+    };
+    function read() { Object.keys(f).forEach(function (k) { cf[k] = f[k].value; }); }
+    var listBox = h('div', null, h('p', null, 'Yüklənir…'));
+    var log = h('div', { class: 'chatlog' });
+    var selected = {};
+    function bulk(action) {
+      var ids = Object.keys(selected).filter(function (k) { return selected[k]; });
+      if (!ids.length) { flash(listBox, 'Əvvəlcə söhbətləri seçin'); return; }
+      if (action === 'delete' && !confirm(ids.length + ' söhbət və bütün mesajları həmişəlik silinsin?')) return;
+      api('POST', '/sites/' + s.id + '/conversations/bulk', { ids: ids, action: action }).then(function () { put(log); load(); }).catch(function (e) { flash(listBox, e.message); });
+    }
+    function load() {
+      read(); selected = {};
+      api('GET', '/sites/' + s.id + '/conversations?' + qs(cf)).then(function (d) {
+        if (!d.conversations.length) { put(listBox, h('p', null, 'Bu filtrə uyğun söhbət yoxdur.')); return; }
+        var all = h('input', { type: 'checkbox', onchange: function () { listBox.querySelectorAll('tbody input[type=checkbox]').forEach(function (c) { c.checked = all.checked; c.dispatchEvent(new Event('change')); }); } });
+        put(listBox, 
+          h('div', { class: 'hint' }, 'Tapıldı: ' + d.total + (d.total > d.conversations.length ? ' (ilk ' + d.conversations.length + ' göstərilir)' : '')),
+          h('table', null,
+            h('thead', null, h('tr', null, h('th', null, can('editor') ? all : null), ['Son aktivlik', 'Kanal', 'Dil', 'İlk sual', 'Mesaj', ''].map(function (t) { return h('th', null, t); }))),
+            h('tbody', null, d.conversations.map(function (c) {
+              return h('tr', { class: c.archived ? 'archived' : '' },
+                h('td', null, can('editor') ? h('input', { type: 'checkbox', onchange: function (e) { selected[c.id] = e.target.checked; } }) : null),
+                h('td', null, fmtDate(c.last_at)), h('td', null, c.channel, c.origin ? h('div', { class: 'hint' }, c.origin) : null), h('td', null, LANG_SHORT[c.lang] || c.lang || '—'),
+                h('td', null, c.preview || '—', c.tickets ? h('div', { class: 'hint' }, '🎫 bilet var') : null), h('td', null, c.message_count),
+                h('td', null, h('button', { onclick: function () {
+                  api('GET', '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id) + '/messages').then(function (m) {
+                    put(log, [h('div', { class: 'actions headrow' }, h('h3', { class: 'nomargin' }, 'Söhbət · ' + fmtDate(c.created_at)),
+                      can('owner') ? h('button', { class: 'danger', onclick: function () {
+                        if (!confirm('Bu söhbət həmişəlik silinsin?')) return;
+                        api('DELETE', '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id)).then(function () { put(log); load(); }).catch(showErr);
+                      } }, '🗑 Sil') : null)].concat(m.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); })));
+                    log.scrollIntoView({ behavior: 'smooth' });
+                  }).catch(showErr);
+                } }, 'Bax')));
+            }))));
+      }).catch(function (e) { put(listBox, h('div', { class: 'msg err' }, e.message)); });
+    }
+    f.q.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+    ['channel', 'lang', 'archived', 'from', 'to'].forEach(function (k) { f[k].addEventListener('change', load); });
+    load();
+    var contact = h('input', { type: 'text', placeholder: 'məs. ali@example.com və ya +994501112233' });
+    var gdpr = can('owner') ? h('details', { class: 'guide' }, h('summary', null, '🛡 Müştərinin məlumatlarını sil (GDPR / şəxsi məlumat tələbi)'),
+      h('p', { class: 'hint' }, 'Bu e-poçt və ya telefonu ehtiva edən bütün söhbətlər, mesajlar və biletlər həmişəlik silinir.'),
+      h('div', { class: 'actions' }, contact, h('button', { class: 'danger', onclick: function () {
+        if (!contact.value.trim() || !confirm('"' + contact.value + '" ilə bağlı bütün məlumatlar həmişəlik silinsin?')) return;
+        api('POST', '/sites/' + s.id + '/gdpr-delete', { contact: contact.value }).then(function (d) {
+          flash(gdpr, 'Silindi: ' + d.conversations + ' söhbət, ' + d.tickets + ' bilet', true); contact.value = ''; load();
+        }).catch(function (e) { flash(gdpr, e.message); });
+      } }, 'Hamısını sil'))) : null;
+    return h('div', null,
+      h('div', { class: 'filters' }, f.q, f.channel, f.lang, f.from, f.to, f.archived,
+        h('button', { onclick: load }, 'Axtar'),
+        h('button', { onclick: function () { read(); download('/sites/' + s.id + '/export/conversations?' + qs(cf), 'sohbetler.csv').catch(showErr); } }, '⬇ CSV / Excel')),
+      can('editor') ? h('div', { class: 'actions bulk' }, h('span', { class: 'hint' }, 'Seçilənlər:'),
+        h('button', { onclick: function () { bulk('archive'); } }, '🗄 Arxivlə'), h('button', { onclick: function () { bulk('unarchive'); } }, '📤 Arxivdən çıxar'),
+        can('owner') ? h('button', { class: 'danger', onclick: function () { bulk('delete'); } }, '🗑 Sil') : null) : null,
+      listBox, log, gdpr);
+  }
+
+  // ---------- Unanswered questions ----------
+  function unansweredTab(s) {
+    var status = h('select', null, opts([['open', 'Açıq'], ['resolved', 'Həll edilib'], ['all', 'Hamısı']], 'open'));
+    var box = h('div', null, h('p', null, 'Yüklənir…'));
+    function load() {
+      api('GET', '/sites/' + s.id + '/unanswered?status=' + status.value).then(function (d) {
+        if (!d.questions.length) { put(box, h('p', null, status.value === 'open' ? '🎉 Cavabsız sual yoxdur.' : 'Siyahı boşdur.')); return; }
+        put(box, h('table', null,
+          h('thead', null, h('tr', null, ['Tarix', 'Sual', ''].map(function (t) { return h('th', null, t); }))),
+          h('tbody', null, d.questions.map(function (u) {
+            return h('tr', { class: u.resolved ? 'archived' : '' }, h('td', null, fmtDate(u.created_at)), h('td', null, u.question),
+              h('td', { class: 'nowrap' }, can('editor') ? [
+                h('button', { class: 'primary small', onclick: function () {
+                  state.faqDraft = (state.faqDraft || (s.faq || []).map(function (f) { return { q: f.q, a: f.a }; }));
+                  state.faqDraft.unshift({ q: u.question, a: '' });
+                  api('PATCH', '/sites/' + s.id + '/unanswered/' + u.id, { resolved: true }).catch(function () {});
+                  state.tab = 'faq'; renderSite();
+                } }, '➕ FAQ-a cavab yaz'),
+                h('button', { class: 'small', onclick: function () { api('PATCH', '/sites/' + s.id + '/unanswered/' + u.id, { resolved: !u.resolved }).then(load).catch(showErr); } }, u.resolved ? '↺' : '✔ Həll edildi'),
+                h('button', { class: 'danger small', onclick: function () { api('DELETE', '/sites/' + s.id + '/unanswered/' + u.id).then(load).catch(showErr); } }, '✕'),
+              ] : null));
+          }))));
+      }).catch(function (e) { put(box, h('div', { class: 'msg err' }, e.message)); });
+    }
+    status.addEventListener('change', load);
+    load();
+    return h('div', null,
+      h('p', null, 'Botun bilik bazasında cavab tapa bilmədiyi suallar. Cavabı FAQ-a və ya bilik bazasına əlavə edin — növbəti dəfə bot cavab verəcək.'),
+      h('div', { class: 'filters' }, status, h('button', { onclick: function () { download('/sites/' + s.id + '/export/unanswered', 'cavabsiz-suallar.csv').catch(showErr); } }, '⬇ CSV / Excel')),
+      box);
+  }
+
+  // ---------- Statistics ----------
+  function statsTab(s) {
+    var period = h('select', null, opts([['7', 'Son 7 gün'], ['30', 'Son 30 gün'], ['90', 'Son 90 gün']], '30'));
+    var box = h('div', null, h('p', null, 'Yüklənir…'));
+    function tile(n, label) { return h('div', { class: 'tile' }, h('b', null, String(n)), label); }
+    function bars(daily, key, label) {
+      var max = Math.max.apply(null, daily.map(function (d) { return d[key]; }).concat([1]));
+      return h('div', { class: 'chart' }, h('div', { class: 'chart-t' }, label + ' (maks. ' + max + ')'),
+        h('div', { class: 'bars' }, daily.map(function (d) {
+          return h('div', { class: 'barcol', title: d.day + ': ' + d[key] }, h('i', { style: 'height:' + Math.round(d[key] * 100 / max) + '%' }));
+        })),
+        h('div', { class: 'chart-x hint' }, h('span', null, daily[0].day), h('span', null, daily[daily.length - 1].day)));
+    }
+    function kv(title, obj, names) {
+      var keys = Object.keys(obj);
+      var total = keys.reduce(function (a, k) { return a + obj[k]; }, 0) || 1;
+      return h('div', { class: 'kv' }, h('h3', null, title), keys.length ? keys.map(function (k) {
+        return h('div', { class: 'kvrow' }, h('span', null, (names && names[k]) || k), h('span', { class: 'kvbar' }, h('i', { style: 'width:' + Math.round(obj[k] * 100 / total) + '%' })), h('b', null, String(obj[k])));
+      }) : h('p', { class: 'hint' }, 'Məlumat yoxdur'));
+    }
+    function load() {
+      api('GET', '/sites/' + s.id + '/stats?days=' + period.value).then(function (d) {
+        var t = d.totals;
+        put(box, 
+          h('div', { class: 'tiles' }, tile(t.conversations, 'söhbət'), tile(t.messages, 'müştəri mesajı'), tile(t.tickets, 'bilet'), tile(t.openTickets, 'açıq bilet (hazırda)'), tile(t.unanswered, 'cavabsız sual'), tile(t.tokens.toLocaleString(), 'token')),
+          bars(d.daily, 'conversations', '💬 Gündəlik söhbətlər'),
+          bars(d.daily, 'messages', '✉️ Gündəlik müştəri mesajları'),
+          h('div', { class: 'row3' }, kv('🌍 Dillər', d.langs, LANG_SHORT), kv('📡 Kanallar', d.channels), kv('🎫 Bilet növləri', d.categories, CATS)),
+          h('h3', null, '🔥 Ən çox verilən suallar'),
+          d.top.length ? h('ol', null, d.top.map(function (q) { return h('li', null, q.text, h('span', { class: 'hint' }, ' — ' + q.n + ' dəfə')); }))
+            : h('p', { class: 'hint' }, 'Hələ təkrarlanan sual yoxdur.'));
+      }).catch(function (e) { put(box, h('div', { class: 'msg err' }, e.message)); });
+    }
+    period.addEventListener('change', load);
+    load();
+    return h('div', null, h('div', { class: 'filters' }, period, h('span', { class: 'hint' }, 'Panel test söhbətləri daxil deyil. Tarixlər UTC ilə.')), box);
+  }
+
+  // ---------- Install ----------
   function installTab(s) {
     var origin = location.origin;
     var snippet = '<script src="' + origin + '/widget.js" data-site-key="' + s.public_key + '" async></' + 'script>';
@@ -296,13 +831,16 @@
       h('h3', null, '1) Sayta widget əlavə et (ən asan yol)'),
       h('p', null, 'Bu kodu saytınızın bütün səhifələrində </body> teqindən əvvəl yerləşdirin:'),
       h('pre', { class: 'code' }, snippet),
+      h('div', { class: 'actions' }, h('button', { onclick: function () {
+        navigator.clipboard.writeText(snippet).then(function () { flash(box, 'Kopyalandı ✓', true); }).catch(function () { flash(box, 'Kopyalamaq alınmadı — kodu əl ilə seçin'); });
+      } }, '📋 Kodu kopyala')),
       h('p', { class: 'hint' }, 'Vacib: saytın domeni "Ayarlar → İcazəli domenlər" siyahısında olmalıdır, əks halda widget açılmayacaq. Açıq açar (pk_) ictimaidir — gizli deyil.'),
       h('h3', null, '2) REST API (öz interfeysiniz / mobil tətbiq backend-i üçün)'),
       h('p', null, 'Gizli açar (sk_) yalnız serverinizdə saxlanmalıdır — heç vaxt brauzer koduna qoymayın.'),
       h('pre', { class: 'code' }, curl),
       h('h3', null, 'Açarlar'),
       h('p', null, 'Açıq açar: ', h('code', null, s.public_key)),
-      h('div', { class: 'actions' },
+      can('owner') ? h('div', { class: 'actions' },
         h('button', { onclick: function () {
           if (!confirm('Yeni gizli açar yaradılsın? Köhnəsi dərhal etibarsız olacaq.')) return;
           api('POST', '/sites/' + s.id + '/rotate-secret').then(function (d) { renderSite(d.secret_key); }).catch(showErr);
@@ -310,52 +848,12 @@
         h('button', { onclick: function () {
           if (!confirm('Açıq açar dəyişsin? Saytdakı widget kodunu da yeniləməli olacaqsınız.')) return;
           api('POST', '/sites/' + s.id + '/rotate-public').then(function () { openSite(s.id); }).catch(showErr);
-        } }, 'Açıq açarı yenilə')));
-    return box;
-  }
-
-  function ticketsTab(s) {
-    var box = h('div', null, h('p', null, 'Yüklənir…'));
-    api('GET', '/sites/' + s.id + '/tickets').then(function (d) {
-      if (!d.tickets.length) { box.replaceChildren(h('p', null, 'Hələ bilet yoxdur.')); return; }
-      box.replaceChildren(h('table', null,
-        h('thead', null, h('tr', null, ['#', 'Tarix', 'Növ', 'Təcililik', 'Xülasə', 'Müştəri', 'Status'].map(function (t) { return h('th', null, t); }))),
-        h('tbody', null, d.tickets.map(function (t) {
-          return h('tr', null,
-            h('td', null, t.id), h('td', null, fmtDate(t.created_at)), h('td', null, t.category),
-            h('td', null, h('span', { class: 'badge ' + t.urgency }, t.urgency)),
-            h('td', null, t.summary),
-            h('td', null, t.customer_name || '', t.customer_contact ? h('div', null, t.customer_contact) : null),
-            h('td', null, h('button', { onclick: function () {
-              api('PATCH', '/sites/' + s.id + '/tickets/' + t.id, { status: t.status === 'open' ? 'closed' : 'open' }).then(function () { renderSite(); }).catch(showErr);
-            } }, t.status === 'open' ? '✔ Bağla' : '↺ Aç')));
-        }))));
-    }).catch(function (e) { box.replaceChildren(h('div', { class: 'msg err' }, e.message)); });
-    return box;
-  }
-
-  function chatsTab(s) {
-    var box = h('div', null, h('p', null, 'Yüklənir…'));
-    api('GET', '/sites/' + s.id + '/conversations').then(function (d) {
-      if (!d.conversations.length) { box.replaceChildren(h('p', null, 'Hələ söhbət yoxdur.')); return; }
-      var log = h('div', { class: 'chatlog' });
-      box.replaceChildren(h('table', null,
-        h('thead', null, h('tr', null, ['Son aktivlik', 'Kanal', 'Mənbə', 'Mesaj', ''].map(function (t) { return h('th', null, t); }))),
-        h('tbody', null, d.conversations.map(function (c) {
-          return h('tr', null, h('td', null, fmtDate(c.last_at)), h('td', null, c.channel), h('td', null, c.origin || '—'), h('td', null, c.message_count),
-            h('td', null, h('button', { onclick: function () {
-              api('GET', '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id) + '/messages').then(function (m) {
-                log.replaceChildren.apply(log, [h('h3', null, 'Söhbət')].concat(m.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); })));
-                log.scrollIntoView({ behavior: 'smooth' });
-              }).catch(showErr);
-            } }, 'Bax')));
-        }))), log);
-    }).catch(function (e) { box.replaceChildren(h('div', { class: 'msg err' }, e.message)); });
+        } }, 'Açıq açarı yenilə')) : h('p', { class: 'hint' }, 'Açarları yalnız sahib (owner) dəyişə bilər.'));
     return box;
   }
 
   // ---------- boot ----------
-  api('GET', '/me').then(function (d) { state.email = d.email; state.csrf = d.csrf; loadSites(); }).catch(function () {
+  api('GET', '/me').then(afterLogin).catch(function () {
     api('GET', '/setup').then(function (d) { if (d.needsSetup) renderSetup(); else renderLogin(); }).catch(function () { renderLogin(); });
   });
 })();

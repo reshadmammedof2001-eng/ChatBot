@@ -69,6 +69,17 @@ async function sendTelegram(chatId, text) {
   return 'sent';
 }
 
+// Small Telegram Bot API helper (getMe / getUpdates) for the admin panel's setup assistant.
+async function telegramApi(method, params = {}) {
+  if (!config.telegramBotToken) throw new Error('TELEGRAM_BOT_TOKEN serverdə təyin edilməyib');
+  const res = await withTimeout(fetch(`https://api.telegram.org/bot${config.telegramBotToken}/${method}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params), redirect: 'error',
+  }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error(`Telegram: ${String(data.description || 'HTTP ' + res.status).slice(0, 200)}`);
+  return data.result;
+}
+
 async function sendEmail(to, subject, text) {
   const m = mailer();
   if (!m || !to) return 'skipped';
@@ -111,4 +122,4 @@ async function notifyOwner(site, ticket) {
   return results;
 }
 
-module.exports = { notifyOwner, formatText, defang, CATEGORY_LABEL };
+module.exports = { notifyOwner, formatText, defang, CATEGORY_LABEL, sendEmail, telegramApi };

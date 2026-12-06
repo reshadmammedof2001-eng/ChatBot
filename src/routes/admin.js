@@ -7,6 +7,8 @@ const sites = require('../sites');
 const knowledge = require('../knowledge');
 const i18n = require('../i18n');
 const { notifyOwner } = require('../notify');
+const hours = require('../hours');
+const totp = require('../totp');
 const {
   randomToken, sha256, verifyPassword, DUMMY_HASH, hashPassword, passwordProblems,
   newPublicKey, newSecretKey, validateAllowedOrigin, assertPublicHttpsUrl, cleanText, ipHash, safeEqual,
@@ -79,20 +81,37 @@ function sameOrigin(req, res, next) {
 async function requireAdmin(req, res, next) {
   const sid = parseCookies(req.headers.cookie)[COOKIE];
   if (!sid || sid.length > 100) return res.status(401).json({ error: 'Daxil olun' });
-  const row = (await db.one(`SELECT s.*, a.email FROM admin_sessions s JOIN admins a ON a.id = s.admin_id
+  const row = (await db.one(`SELECT s.*, a.email, a.role, a.account_id, a.totp_enabled FROM admin_sessions s JOIN admins a ON a.id = s.admin_id
     WHERE s.id_hash = ? AND s.expires_at > ?`, sha256(sid), db.now()));
   if (!row) return res.status(401).json({ error: 'Sessiya bitib' });
   if (!['GET', 'HEAD'].includes(req.method)) {
     const csrf = req.get('x-csrf-token') || '';
     if (!safeEqual(csrf, row.csrf)) return res.status(403).json({ error: 'CSRF token yanlışdır' });
   }
-  req.admin = { id: row.admin_id, email: row.email, sessionHash: row.id_hash, csrf: row.csrf };
+  req.admin = {
+    id: row.admin_id, email: row.email, sessionHash: row.id_hash, csrf: row.csrf,
+    role: ROLES[row.role] ? row.role : 'viewer',
+    acct: Number(row.account_id || row.admin_id), // team members work on their owner's sites
+    totp: !!row.totp_enabled,
+  };
+  if (req.admin.role === 'viewer' && !['GET', 'HEAD'].includes(req.method) && !VIEWER_WRITES.has(req.path)) {
+    return res.status(403).json({ error: 'Sizin rolunuz (izləyici) dəyişiklik etməyə icazə vermir' });
+  }
   next();
+}
+
+// owner: everything; editor: content, tickets, chats (no keys, deletes, team); viewer: read-only.
+const ROLES = { owner: 3, editor: 2, viewer: 1 };
+const ROLE_NAMES = Object.keys(ROLES);
+const VIEWER_WRITES = new Set(['/logout', '/password', '/2fa/setup', '/2fa/enable', '/2fa/disable']);
+function role(min) {
+  return (req, res, next) => (ROLES[req.admin.role] >= ROLES[min] ? next()
+    : res.status(403).json({ error: min === 'owner' ? 'Bu əməliyyat yalnız sahib (owner) üçündür' : 'Rolunuz bu əməliyyata icazə vermir' }));
 }
 
 async function siteParam(req, res) {
   const id = Number(req.params.id);
-  const site = Number.isInteger(id) ? await sites.byId(id, req.admin.id) : null;
+  const site = Number.isInteger(id) ? await sites.byId(id, req.admin.acct) : null;
   if (!site) { res.status(404).json({ error: 'Sayt tapılmadı' }); return null; }
   return site;
 }
@@ -109,7 +128,7 @@ async function startSession(req, res, admin) {
   await db.run('INSERT INTO admin_sessions (id_hash, admin_id, csrf, expires_at) VALUES (?, ?, ?, ?)', sha256(sid), admin.id, csrf, db.now() + ttl);
   setSessionCookie(res, sid, ttl);
   req.admin = { id: admin.id };
-  res.json({ email: admin.email, csrf });
+  res.json({ email: admin.email, csrf, role: admin.role || 'owner', totp: !!admin.totp_enabled });
 }
 
 // ---------- first-run setup (only while no admin exists, only with SETUP_TOKEN) ----------
@@ -155,6 +174,19 @@ router.post('/login', loginLimiter, async (req, res) => {
     await audit(req, 'login_failed', email);
     return res.status(401).json({ error: 'E-poçt və ya şifrə yanlışdır' });
   }
+  if (admin.totp_enabled) {
+    const code = typeof req.body?.code === 'string' ? req.body.code.slice(0, 12) : '';
+    if (!code) return res.status(401).json({ error: 'Autentifikator tətbiqindəki 6 rəqəmli kodu daxil edin', need2fa: true });
+    let ctr = 0;
+    try { ctr = totp.verify(totp.decrypt(admin.totp_secret), code, admin.totp_last); } catch { ctr = 0; }
+    // Atomic: the same code cannot be used twice, even by two parallel requests.
+    const used = ctr ? await db.run('UPDATE admins SET totp_last = ? WHERE id = ? AND totp_last < ?', ctr, admin.id, ctr) : { changes: 0 };
+    if (!used.changes) {
+      await recordFailure(keys);
+      await audit(req, 'login_2fa_failed', email);
+      return res.status(401).json({ error: 'İki mərhələli kod yanlışdır', need2fa: true });
+    }
+  }
   await db.run('DELETE FROM login_failures WHERE key = ?', keys[0]);
 
   await startSession(req, res, admin);
@@ -167,7 +199,7 @@ router.post('/logout', requireAdmin, async (req, res) => {
   res.json({ ok: true });
 });
 
-router.get('/me', requireAdmin, async (req, res) => res.json({ email: req.admin.email, csrf: req.admin.csrf }));
+router.get('/me', requireAdmin, async (req, res) => res.json({ email: req.admin.email, csrf: req.admin.csrf, role: req.admin.role, totp: req.admin.totp }));
 
 router.post('/password', requireAdmin, async (req, res) => {
   const { current, next: nw } = req.body || {};
@@ -183,7 +215,7 @@ router.post('/password', requireAdmin, async (req, res) => {
 
 // ---------- sites ----------
 router.get('/sites', requireAdmin, async (req, res) => {
-  const rows = (await db.all('SELECT * FROM sites WHERE admin_id = ? ORDER BY id DESC', req.admin.id));
+  const rows = (await db.all('SELECT * FROM sites WHERE admin_id = ? ORDER BY id DESC', req.admin.acct));
   res.json({ sites: rows.map((r) => sites.adminView(sites.parseSite(r))) });
 });
 
@@ -247,27 +279,39 @@ function validateSiteInput(body, existing) {
     }
     if (s.webhookUrl !== undefined) next.webhookUrl = cleanText(s.webhookUrl, 500);
     if (s.webhookSecret !== undefined && s.webhookSecret !== '••••••') next.webhookSecret = cleanText(s.webhookSecret, 200);
+    if (s.workingHours !== undefined) next.workingHours = hours.normalize(s.workingHours, errors);
     out.settings = next;
+  }
+  if (body.faq !== undefined) {
+    const list = Array.isArray(body.faq) ? body.faq : [];
+    if (list.length > 300) errors.push('Maksimum 300 sual-cavab');
+    const faq = [];
+    for (const f of list.slice(0, 300)) {
+      const q = cleanText(f && f.q, 300), a = cleanText(f && f.a, 3000);
+      if (q && a) faq.push({ q, a });
+      else if (q || a) errors.push(`Sual və cavab hər ikisi doldurulmalıdır: "${(q || a).slice(0, 60)}"`);
+    }
+    out.faq = JSON.stringify(faq);
   }
   return { errors, out };
 }
 
-router.post('/sites', requireAdmin, async (req, res) => {
+router.post('/sites', requireAdmin, role('owner'), async (req, res) => {
   const { errors, out } = validateSiteInput({ name: '', ...req.body, settings: req.body?.settings || {} }, null);
   if (out.settings?.webhookUrl) {
     try { await assertPublicHttpsUrl(out.settings.webhookUrl); } catch (e) { errors.push(e.message); }
   }
   if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-  const count = (await db.one('SELECT COUNT(*) AS n FROM sites WHERE admin_id = ?', req.admin.id)).n;
+  const count = (await db.one('SELECT COUNT(*) AS n FROM sites WHERE admin_id = ?', req.admin.acct)).n;
   if (count >= 50) return res.status(400).json({ error: 'Maksimum 50 sayt' });
 
   const secret = newSecretKey();
   const t = db.now();
   const info = (await db.run(`INSERT INTO sites (admin_id, name, public_key, secret_key_hash, allowed_origins, business_info, knowledge, settings, daily_token_limit, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, req.admin.id, out.name, newPublicKey(), sha256(secret), out.allowed_origins || '[]',
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, req.admin.acct, out.name, newPublicKey(), sha256(secret), out.allowed_origins || '[]',
     out.business_info || '', out.knowledge || '', JSON.stringify(out.settings), out.daily_token_limit || 200000, t, t));
   await audit(req, 'site_created', out.name);
-  const site = await sites.byId(Number(info.rows[0].id), req.admin.id);
+  const site = await sites.byId(Number(info.rows[0].id), req.admin.acct);
   res.status(201).json({ site: sites.adminView(site), secret_key: secret });
 });
 
@@ -276,7 +320,7 @@ router.get('/sites/:id', requireAdmin, async (req, res) => {
   res.json({ site: { ...sites.adminView(site), usage_today: await sites.usageToday(site.id) } });
 });
 
-router.put('/sites/:id', requireAdmin, async (req, res) => {
+router.put('/sites/:id', requireAdmin, role('editor'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
   const { errors, out } = validateSiteInput(req.body || {}, site);
   if (out.settings?.webhookUrl && out.settings.webhookUrl !== site.settings.webhookUrl) {
@@ -285,24 +329,24 @@ router.put('/sites/:id', requireAdmin, async (req, res) => {
   if (errors.length) return res.status(400).json({ error: errors.join('; ') });
   const fields = Object.keys(out);
   if (!fields.length) return res.json({ site: sites.adminView(site) });
-  const allowed = ['name', 'allowed_origins', 'business_info', 'knowledge', 'daily_token_limit', 'active', 'settings'];
+  const allowed = ['name', 'allowed_origins', 'business_info', 'knowledge', 'daily_token_limit', 'active', 'settings', 'faq'];
   const sets = fields.filter((f) => allowed.includes(f));
   const values = sets.map((f) => (f === 'settings' ? JSON.stringify(out[f]) : out[f]));
-  (await db.run(`UPDATE sites SET ${sets.map((f) => `${f} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND admin_id = ?`, ...values, Math.max(db.now(), site.updated_at + 1), site.id, req.admin.id));
+  (await db.run(`UPDATE sites SET ${sets.map((f) => `${f} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND admin_id = ?`, ...values, Math.max(db.now(), site.updated_at + 1), site.id, req.admin.acct));
   knowledge.invalidate(site.id);
   await audit(req, 'site_updated', `${site.id}: ${sets.join(',')}`);
-  res.json({ site: sites.adminView(await sites.byId(site.id, req.admin.id)) });
+  res.json({ site: sites.adminView(await sites.byId(site.id, req.admin.acct)) });
 });
 
-router.delete('/sites/:id', requireAdmin, async (req, res) => {
+router.delete('/sites/:id', requireAdmin, role('owner'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
-  (await db.run('DELETE FROM sites WHERE id = ? AND admin_id = ?', site.id, req.admin.id));
+  (await db.run('DELETE FROM sites WHERE id = ? AND admin_id = ?', site.id, req.admin.acct));
   knowledge.invalidate(site.id);
   await audit(req, 'site_deleted', `${site.id}: ${site.name}`);
   res.json({ ok: true });
 });
 
-router.post('/sites/:id/rotate-secret', requireAdmin, async (req, res) => {
+router.post('/sites/:id/rotate-secret', requireAdmin, role('owner'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
   const secret = newSecretKey();
   (await db.run('UPDATE sites SET secret_key_hash = ?, updated_at = ? WHERE id = ?', sha256(secret), db.now(), site.id));
@@ -310,7 +354,7 @@ router.post('/sites/:id/rotate-secret', requireAdmin, async (req, res) => {
   res.json({ secret_key: secret });
 });
 
-router.post('/sites/:id/rotate-public', requireAdmin, async (req, res) => {
+router.post('/sites/:id/rotate-public', requireAdmin, role('owner'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
   const pk = newPublicKey();
   (await db.run('UPDATE sites SET public_key = ?, updated_at = ? WHERE id = ?', pk, db.now(), site.id));
@@ -318,7 +362,7 @@ router.post('/sites/:id/rotate-public', requireAdmin, async (req, res) => {
   res.json({ public_key: pk });
 });
 
-router.post('/sites/:id/test-notify', requireAdmin, async (req, res) => {
+router.post('/sites/:id/test-notify', requireAdmin, role('editor'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
   const results = await notifyOwner(site, {
     id: 0, category: 'other', urgency: 'low', summary: 'Bu test bildirişidir. Bildiriş kanalınız düzgün işləyir ✅',
@@ -327,36 +371,6 @@ router.post('/sites/:id/test-notify', requireAdmin, async (req, res) => {
   res.json({ results });
 });
 
-// ---------- tickets & conversations ----------
-router.get('/sites/:id/tickets', requireAdmin, async (req, res) => {
-  const site = await siteParam(req, res); if (!site) return;
-  const status = ['open', 'closed'].includes(req.query.status) ? req.query.status : null;
-  const rows = (await db.all(`SELECT * FROM tickets WHERE site_id = ? ${status ? 'AND status = ?' : ''} ORDER BY id DESC LIMIT 200`, ...(status ? [site.id, status] : [site.id])));
-  res.json({ tickets: rows });
-});
-
-router.patch('/sites/:id/tickets/:tid', requireAdmin, async (req, res) => {
-  const site = await siteParam(req, res); if (!site) return;
-  const status = req.body?.status;
-  if (!['open', 'closed'].includes(status)) return res.status(400).json({ error: 'status: open|closed' });
-  const r = (await db.run('UPDATE tickets SET status = ? WHERE id = ? AND site_id = ?', status, Number(req.params.tid), site.id));
-  if (!r.changes) return res.status(404).json({ error: 'Bilet tapılmadı' });
-  res.json({ ok: true });
-});
-
-router.get('/sites/:id/conversations', requireAdmin, async (req, res) => {
-  const site = await siteParam(req, res); if (!site) return;
-  const rows = (await db.all(`SELECT id, channel, origin, message_count, created_at, last_at FROM conversations
-    WHERE site_id = ? ORDER BY last_at DESC LIMIT 100`, site.id));
-  res.json({ conversations: rows });
-});
-
-router.get('/sites/:id/conversations/:cid/messages', requireAdmin, async (req, res) => {
-  const site = await siteParam(req, res); if (!site) return;
-  const conv = (await db.one('SELECT id FROM conversations WHERE id = ? AND site_id = ?', String(req.params.cid).slice(0, 120), site.id));
-  if (!conv) return res.status(404).json({ error: 'Tapılmadı' });
-  const msgs = (await db.all('SELECT role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id', conv.id));
-  res.json({ messages: msgs });
-});
+require('./admin-extra')(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES });
 
 module.exports = router;

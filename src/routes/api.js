@@ -25,6 +25,8 @@ async function requireSecretKey(req, res, next) {
   let site;
   try { site = await sites.bySecretHash(sha256(key)); } catch (e) { return next(e); }
   if (!site) return res.status(401).json({ error: 'Invalid API key' });
+  // The key is valid, the site is just switched off: say so instead of "Invalid API key".
+  if (!site.active) return res.status(403).json({ error: 'This chatbot is deactivated by the site owner (admin panel → Settings → Active).', code: 'inactive' });
   req.site = site;
   next();
 }

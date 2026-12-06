@@ -55,14 +55,20 @@ router.get('/embed/:pk', embedLimiter, async (req, res, next) => {
     return res.status(403).type('text').send('Bu domen üçün icazə yoxdur.');
   }
 
-  const conversationId = 'w' + site.id + ':' + randomToken(18);
-  const token = signToken({
-    s: site.id,
-    c: conversationId,
-    o: parentOrigin,
-    exp: Math.floor(Date.now() / 1000) + config.limits.widgetTokenTtlSec,
-  });
-  const cfg = { ...sites.publicConfig(site), token, pk: site.public_key };
+  let cfg;
+  if (!site.active) {
+    // Deactivated: show a clear message inside the widget; no chat token is issued.
+    cfg = { ...sites.publicConfig(site), inactive: true, token: '', pk: site.public_key };
+  } else {
+    const conversationId = 'w' + site.id + ':' + randomToken(18);
+    const token = signToken({
+      s: site.id,
+      c: conversationId,
+      o: parentOrigin,
+      exp: Math.floor(Date.now() / 1000) + config.limits.widgetTokenTtlSec,
+    });
+    cfg = { ...sites.publicConfig(site), token, pk: site.public_key };
+  }
 
   const frameAncestors = site.allowed_origins.join(' ');
   res.set({
@@ -107,6 +113,7 @@ async function requireWidget(req, res, next) {
   if (!payload) return res.status(401).json({ error: 'Session expired', code: 'token' });
   const site = await sites.byPublicKey(req.get('x-site-key'));
   if (!site || site.id !== payload.s) return res.status(401).json({ error: 'Invalid session', code: 'token' });
+  if (!site.active) return res.status(403).json({ error: 'This chat is temporarily unavailable', code: 'inactive' });
   if (!payload.o || !originAllowed(payload.o, site.allowed_origins)) {
     return res.status(403).json({ error: 'This domain is no longer allowed', code: 'forbidden' });
   }

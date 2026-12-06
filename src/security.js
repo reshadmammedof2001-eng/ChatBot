@@ -188,19 +188,20 @@ let safeDispatcher;
 function safeFetch(url, init = {}) {
   const { Agent, fetch: ufetch } = require('undici');
   if (!safeDispatcher) safeDispatcher = new Agent({ connect: { lookup: safeLookup, timeout: 5000 } });
-  return ufetch(url, { ...init, redirect: 'error', dispatcher: safeDispatcher });
+  // Redirects are never followed automatically: a caller that wants them uses 'manual' and re-validates each hop.
+  return ufetch(url, { ...init, redirect: init.redirect === 'manual' ? 'manual' : 'error', dispatcher: safeDispatcher });
 }
 
-async function assertPublicHttpsUrl(rawUrl) {
+async function assertPublicHttpsUrl(rawUrl, what = 'Webhook') {
   let u;
   try { u = new URL(rawUrl); } catch { throw new Error('URL düzgün deyil'); }
-  if (u.protocol !== 'https:') throw new Error('Yalnız https:// webhook icazəlidir');
+  if (u.protocol !== 'https:') throw new Error(`Yalnız https:// ünvan icazəlidir (${what})`);
   if (u.username || u.password) throw new Error('URL-də istifadəçi adı/şifrə ola bilməz');
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true }).catch(() => []);
-  if (!addrs.length) throw new Error('Webhook domeni tapılmadı');
+  if (!addrs.length) throw new Error(`${what} domeni tapılmadı`);
   if (addrs.some((a) => isPrivateIp(a.address))) {
-    throw new Error('Webhook daxili/özəl şəbəkə ünvanına yönələ bilməz');
+    throw new Error(`${what} daxili/özəl şəbəkə ünvanına yönələ bilməz`);
   }
   return u;
 }

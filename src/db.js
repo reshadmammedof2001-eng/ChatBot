@@ -104,7 +104,66 @@ function schema(dialect) {
       first_at ${BIG} NOT NULL,
       until_at ${BIG} NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS ticket_notes (
+      id ${ID},
+      ticket_id ${BIG} NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+      author TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('note','reply')),
+      body TEXT NOT NULL,
+      delivery TEXT,
+      created_at ${BIG} NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_notes_ticket ON ticket_notes(ticket_id, id);
+    CREATE TABLE IF NOT EXISTS unanswered (
+      id ${ID},
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      conversation_id TEXT,
+      question TEXT NOT NULL,
+      resolved INTEGER NOT NULL DEFAULT 0,
+      created_at ${BIG} NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_unans_site ON unanswered(site_id, created_at);
+    CREATE TABLE IF NOT EXISTS ai_usage (
+      day TEXT PRIMARY KEY,
+      calls ${BIG} NOT NULL DEFAULT 0,
+      tokens ${BIG} NOT NULL DEFAULT 0
+    );
   `;
+}
+
+// Columns added after the first release. Applied idempotently on every start.
+function migrations(dialect) {
+  const BIG = dialect === 'pg' ? 'BIGINT' : 'INTEGER';
+  return [
+    ['admins', 'account_id', `${BIG} REFERENCES admins(id) ON DELETE CASCADE`],
+    ['admins', 'role', "TEXT NOT NULL DEFAULT 'owner'"],
+    ['admins', 'totp_secret', 'TEXT'],
+    ['admins', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['admins', 'totp_last', `${BIG} NOT NULL DEFAULT 0`],
+    ['sites', 'faq', "TEXT NOT NULL DEFAULT '[]'"],
+    ['conversations', 'lang', 'TEXT'],
+    ['conversations', 'archived', 'INTEGER NOT NULL DEFAULT 0'],
+    ['tickets', 'archived', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+}
+
+async function migrate(be) {
+  const existing = new Set();
+  if (be.dialect === 'pg') {
+    for (const r of await be.all("SELECT table_name t, column_name c FROM information_schema.columns WHERE table_schema = current_schema()", [])) existing.add(r.t + '.' + r.c);
+  } else {
+    for (const t of ['admins', 'sites', 'conversations', 'tickets']) {
+      for (const r of await be.all(`PRAGMA table_info(${t})`, [])) existing.add(t + '.' + r.name);
+    }
+  }
+  for (const [table, col, def] of migrations(be.dialect)) {
+    if (existing.has(table + '.' + col)) continue;
+    try {
+      await be.exec(`ALTER TABLE ${table} ADD COLUMN ${be.dialect === 'pg' ? 'IF NOT EXISTS ' : ''}${col} ${def}`);
+    } catch (e) {
+      if (!/duplicate|already exists/i.test(e.message)) throw e; // a concurrent cold start added it first
+    }
+  }
 }
 
 // ---------------- SQLite backend ----------------
@@ -182,6 +241,7 @@ async function init(sqlitePath) {
     const url = databaseUrl();
     backend = url ? pgBackend(url) : sqliteBackend(sqlitePath);
     await backend.exec(schema(backend.dialect));
+    await migrate(backend);
     return backend;
   })().catch((e) => { initPromise = null; backend = null; throw e; });
   return initPromise;

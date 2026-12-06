@@ -474,3 +474,305 @@ test('rate limits and login failures are stored hashed in the database', async (
   const lf = await db.all('SELECT key FROM login_failures');
   for (const r of lf) assert.ok(!r.key.includes('@') && !r.key.includes('127.0.0.1'), r.key);
 });
+
+// ---------- Admin panel features (v2) ----------
+const totp = require('../src/totp');
+const hours = require('../src/hours');
+const { htmlToText, sameSiteLinks } = require('../src/importer');
+const { toCsv } = require('../src/csv');
+const v2 = {};
+
+async function freshLimits() {
+  await db.run('DELETE FROM login_failures');
+  await db.run('DELETE FROM rate_limits');
+}
+function embedCfg(text) {
+  return JSON.parse(text.match(/name="cb-config" content="([^"]+)"/)[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+}
+
+test('v2 setup: a fresh site for the feature tests', async () => {
+  await freshLimits();
+  v2.s = await login(ADMIN);
+  const r = await req('POST', '/admin/api/sites', {
+    headers: adminHeaders(v2.s), cookie: v2.s.cookie,
+    body: { name: 'V2 Shop', allowed_origins: 'https://v2.example.com', knowledge: 'Qiymətlər\n\nÇanta qiyməti 80 AZN-dir.' },
+  });
+  assert.equal(r.status, 201, r.text);
+  v2.site = r.json.site;
+  v2.secret = r.json.secret_key;
+  const page = await req('GET', `/embed/${v2.site.public_key}`, { headers: { referer: 'https://v2.example.com/' } });
+  v2.token = embedCfg(page.text).token;
+  v2.wh = (extra = {}) => ({ origin: BASE, authorization: 'Bearer ' + v2.token, 'x-site-key': v2.site.public_key, ...extra });
+  v2.adm = (path, method = 'GET', body) => req(method, `/admin/api/sites/${v2.site.id}${path}`, { headers: adminHeaders(v2.s), cookie: v2.s.cookie, body });
+});
+
+test('[problem 4] deactivated site: clear "inactive" errors instead of "Invalid API key"', async () => {
+  await v2.adm('', 'PUT', { active: false });
+  const api = await req('POST', '/api/v1/chat', { headers: { authorization: 'Bearer ' + v2.secret }, body: { message: 'Salam' } });
+  assert.equal(api.status, 403);
+  assert.equal(api.json.code, 'inactive');
+  assert.match(api.json.error, /deactivated/);
+  const w = await req('POST', '/api/widget/chat', { headers: v2.wh(), body: { message: 'Salam' } });
+  assert.equal(w.status, 403);
+  assert.equal(w.json.code, 'inactive');
+  const page = await req('GET', `/embed/${v2.site.public_key}`, { headers: { referer: 'https://v2.example.com/' } });
+  assert.equal(page.status, 200);
+  const cfg = embedCfg(page.text);
+  assert.equal(cfg.inactive, true);
+  assert.equal(cfg.token, ''); // no chat token for a disabled site
+  const wrong = await req('POST', '/api/v1/chat', { headers: { authorization: 'Bearer sk_' + 'y'.repeat(40) }, body: { message: 'Salam' } });
+  assert.equal(wrong.status, 401); // a wrong key is still "Invalid API key"
+  await v2.adm('', 'PUT', { active: true });
+  const ok = await req('POST', '/api/v1/chat', { headers: { authorization: 'Bearer ' + v2.secret }, body: { message: 'Salam' } });
+  assert.equal(ok.status, 200, ok.text);
+});
+
+test('test chat from the panel works and is hidden from the default conversation list', async () => {
+  const r = await v2.adm('/test-chat', 'POST', { message: 'Çanta qiyməti nədir?' });
+  assert.equal(r.status, 200, r.text);
+  assert.match(r.json.reply, /80 AZN/);
+  const r2 = await v2.adm('/test-chat', 'POST', { message: 'Salam', conversation_id: r.json.conversation_id });
+  assert.equal(r2.json.conversation_id, r.json.conversation_id);
+  const list = await v2.adm('/conversations');
+  assert.ok(list.json.conversations.every((c) => c.channel !== 'test'));
+  const tests = await v2.adm('/conversations?channel=test');
+  assert.equal(tests.json.conversations.length, 1);
+  assert.equal(tests.json.conversations[0].message_count, 4);
+});
+
+test('unanswered questions are logged when the knowledge base has no answer', async () => {
+  await req('POST', '/api/widget/chat', { headers: v2.wh(), body: { message: 'Siz hansı ölkələrə beynəlxalq göndəriş edirsiniz?' } });
+  await req('POST', '/api/widget/chat', { headers: v2.wh(), body: { message: 'Salam' } }); // greeting: not logged
+  const u = await v2.adm('/unanswered');
+  assert.equal(u.status, 200);
+  assert.equal(u.json.questions.length, 1);
+  assert.match(u.json.questions[0].question, /beynəlxalq/);
+  const done = await v2.adm(`/unanswered/${u.json.questions[0].id}`, 'PATCH', { resolved: true });
+  assert.equal(done.status, 200);
+  assert.equal((await v2.adm('/unanswered')).json.questions.length, 0);
+  assert.equal((await v2.adm('/unanswered?status=resolved')).json.questions.length, 1);
+});
+
+test('FAQ editor: validated, saved, and searchable by the bot', async () => {
+  const bad = await v2.adm('', 'PUT', { faq: [{ q: 'Sual var', a: '' }] });
+  assert.equal(bad.status, 400);
+  const r = await v2.adm('', 'PUT', { faq: [{ q: 'Beynəlxalq göndəriş var?', a: 'Bəli, Türkiyə və Gürcüstana göndəririk.' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.site.faq.length, 1);
+  const site = await sites.byId(v2.site.id, (await db.one('SELECT id FROM admins WHERE email = ?', ADMIN.email)).id);
+  assert.match(sites.knowledgeText(site), /Sual: Beynəlxalq göndəriş var\?\nCavab: Bəli/);
+  const index = require('../src/knowledge').buildIndex(sites.knowledgeText(site));
+  assert.match(require('../src/knowledge').search(index, 'beynəlxalq göndəriş')[0].content, /Gürcüstana/);
+});
+const sites = require('../src/sites');
+
+test('tickets: search & filters, notes, reply into the chat, archive and delete', async () => {
+  const w = await req('POST', '/api/widget/chat', { headers: v2.wh(), body: { message: 'Problem: sifarişim gəlmədi' } });
+  assert.ok(w.json.ticketId);
+  const tid = w.json.ticketId;
+  assert.equal((await v2.adm('/tickets?q=ödənişi')).json.tickets.length, 1);
+  assert.equal((await v2.adm('/tickets?q=heçnə-yoxdur')).json.tickets.length, 0);
+  assert.equal((await v2.adm('/tickets?urgency=low')).json.tickets.length, 0);
+  assert.equal((await v2.adm(`/tickets?q=%23${tid}`)).json.tickets.length, 1);
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal((await v2.adm(`/tickets?from=${today}&to=${today}`)).json.total, 1);
+
+  const note = await v2.adm(`/tickets/${tid}/notes`, 'POST', { kind: 'note', body: 'Kuryerə zəng etdim' });
+  assert.equal(note.status, 201);
+  const reply = await v2.adm(`/tickets/${tid}/notes`, 'POST', { kind: 'reply', body: 'Sifarişiniz sabah çatdırılacaq' });
+  assert.equal(reply.json.delivery.chat, 'saved');
+  assert.equal(reply.json.delivery.email, 'skipped'); // contact is a phone number
+  const hist = await req('POST', '/api/widget/history', { headers: v2.wh(), body: {} });
+  assert.match(hist.json.messages.at(-1).content, /👤 Sifarişiniz sabah/);
+  const detail = await v2.adm(`/tickets/${tid}`);
+  assert.equal(detail.json.notes.length, 2);
+  assert.ok(detail.json.messages.length > 0);
+
+  const arch = await v2.adm('/tickets/bulk', 'POST', { ids: [tid], action: 'archive' });
+  assert.equal(arch.json.changed, 1);
+  assert.equal((await v2.adm('/tickets?status=')).json.tickets.length, 0);
+  assert.equal((await v2.adm('/tickets?status=&archived=1')).json.tickets.length, 1);
+  const del = await v2.adm(`/tickets/${tid}`, 'DELETE');
+  assert.equal(del.status, 200);
+  assert.equal((await db.one('SELECT COUNT(*) AS n FROM ticket_notes WHERE ticket_id = ?', tid)).n, 0);
+});
+
+test('conversations: search, archive, delete, GDPR erase, CSV export with formula guard', async () => {
+  const page = await req('GET', `/embed/${v2.site.public_key}`, { headers: { referer: 'https://v2.example.com/' } });
+  const tok = embedCfg(page.text).token;
+  await req('POST', '/api/widget/chat', { headers: v2.wh({ authorization: 'Bearer ' + tok }), body: { message: 'Mənim e-poçtum gdpr.user@example.com, =HYPERLINK("x")' } });
+  const found = await v2.adm('/conversations?q=gdpr.user');
+  assert.equal(found.json.conversations.length, 1);
+  assert.match(found.json.conversations[0].preview, /gdpr\.user/);
+
+  const csv = await req('GET', `/admin/api/sites/${v2.site.id}/export/conversations?q=gdpr.user`, { cookie: v2.s.cookie });
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get('content-type'), /text\/csv/);
+  assert.match(csv.headers.get('content-disposition'), /attachment/);
+  assert.ok(csv.text.includes('gdpr.user@example.com'));
+  const t = await req('GET', `/admin/api/sites/${v2.site.id}/export/tickets`, { cookie: v2.s.cookie });
+  assert.equal(t.status, 200);
+  assert.equal(toCsv([{ a: '=1+1' }], [['a', 'A']]).split('\r\n')[1], "'=1+1");
+
+  const g = await v2.adm('/gdpr-delete', 'POST', { contact: 'GDPR.user@example.com' });
+  assert.equal(g.status, 200, g.text);
+  assert.equal(g.json.conversations, 1);
+  assert.equal((await v2.adm('/conversations?q=gdpr.user')).json.conversations.length, 0);
+
+  const list = await v2.adm('/conversations');
+  const ids = list.json.conversations.map((c) => c.id);
+  assert.ok(ids.length > 0);
+  await v2.adm('/conversations/bulk', 'POST', { ids, action: 'archive' });
+  assert.equal((await v2.adm('/conversations')).json.conversations.length, 0);
+  assert.equal((await v2.adm('/conversations?archived=1')).json.conversations.length, ids.length);
+  const del = await v2.adm('/conversations/bulk', 'POST', { ids: [ids[0]], action: 'delete' });
+  assert.equal(del.json.changed, 1);
+});
+
+test('statistics and platform AI usage', async () => {
+  const s = await v2.adm('/stats?days=7');
+  assert.equal(s.status, 200, s.text);
+  assert.equal(s.json.daily.length, 7);
+  assert.ok(s.json.totals.messages >= 1);
+  assert.ok(typeof s.json.langs === 'object');
+  const st = await req('GET', '/admin/api/status', { cookie: v2.s.cookie });
+  assert.equal(st.status, 200);
+  assert.ok(st.json.ai.calls > 0);
+  assert.equal(st.json.role, 'owner');
+  assert.equal(st.json.telegram, false);
+});
+
+test('working hours: validation, open/closed logic, offline flag in the widget and the prompt', async () => {
+  const wh = { enabled: true, timezone: 'Asia/Baku', days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00' };
+  assert.equal(hours.isOpen(wh, new Date('2026-12-07T08:00:00Z')), true); // Mon 12:00 Baku
+  assert.equal(hours.isOpen(wh, new Date('2026-12-07T15:00:00Z')), false); // Mon 19:00 Baku
+  assert.equal(hours.isOpen(wh, new Date('2026-12-06T08:00:00Z')), false); // Sunday
+  const night = { ...wh, from: '20:00', to: '02:00' };
+  assert.equal(hours.isOpen(night, new Date('2026-12-08T21:00:00Z')), true); // Wed 01:00 Baku, shift started Tue
+  assert.equal(hours.isOpen({ enabled: false }), true);
+  const bad = await v2.adm('', 'PUT', { settings: { workingHours: { enabled: true, timezone: 'Mars/Base', days: ['mon'] } } });
+  assert.equal(bad.status, 400);
+  // closed every day → offline right now
+  const r = await v2.adm('', 'PUT', { settings: { workingHours: { enabled: true, timezone: 'UTC', days: ['sat'], from: '00:00', to: '00:01', offlineMessage: 'Nömrənizi qoyun' } } });
+  assert.equal(r.status, 200, r.text);
+  const page = await req('GET', `/embed/${v2.site.public_key}`, { headers: { referer: 'https://v2.example.com/' } });
+  const cfg = embedCfg(page.text);
+  assert.equal(cfg.offline, true);
+  assert.equal(cfg.offlineMessage, 'Nömrənizi qoyun');
+  await req('POST', '/api/widget/chat', { headers: v2.wh(), body: { message: 'Salam' } });
+  const sys = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).at(-1).body.messages[0].content;
+  assert.match(sys, /İŞ SAATI XARİCİDİR/);
+  await v2.adm('', 'PUT', { settings: { workingHours: { enabled: false } } });
+});
+
+test('website import: HTML to text, same-site links, private addresses refused', async () => {
+  const html = '<html><head><title>Mağaza &amp; Co</title><script>evil()</script></head><body><nav>Menu</nav><h1>Haqqımızda</h1><p>Biz 2010-dan&nbsp;işləyirik.</p><ul><li>Çatdırılma 1 gün</li></ul><a href="/qiymetler">Q</a><a href="https://other.com/x">X</a><a href="/file.pdf">P</a></body></html>';
+  const { title, text } = htmlToText(html);
+  assert.equal(title, 'Mağaza & Co');
+  assert.match(text, /Haqqımızda/);
+  assert.match(text, /Biz 2010-dan işləyirik\./);
+  assert.match(text, /- Çatdırılma 1 gün/);
+  assert.ok(!text.includes('evil') && !text.includes('Menu'));
+  assert.deepEqual(sameSiteLinks(html, 'https://shop.az/'), ['https://shop.az/qiymetler']);
+  for (const url of ['https://127.0.0.1/', 'http://example.com', 'https://[::1]/']) {
+    const r = await v2.adm('/import-url', 'POST', { url });
+    assert.equal(r.status, 400, url);
+  }
+});
+
+test('TOTP: RFC 6238 vector, replay protection, encrypted storage', () => {
+  const secret = totp.base32(Buffer.from('12345678901234567890'));
+  assert.equal(secret, 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+  assert.equal(totp.hotp(totp.fromBase32(secret), 1), '287082'); // RFC test vector, T=59s
+  const now = Date.now();
+  const code = totp.hotp(totp.fromBase32(secret), Math.floor(now / 30000));
+  const ctr = totp.verify(secret, code, 0, now);
+  assert.ok(ctr > 0);
+  assert.equal(totp.verify(secret, code, ctr, now), 0); // same code twice → rejected
+  const enc = totp.encrypt(secret);
+  assert.ok(!enc.includes(secret));
+  assert.equal(totp.decrypt(enc), secret);
+});
+
+test('2FA login flow: setup, enable, code required, wrong code counted, disable', async () => {
+  await freshLimits();
+  const email = 'twofa@example.com', password = 'TwoFactorPass123';
+  await db.run('INSERT INTO admins (email, pass_hash, created_at) VALUES (?, ?, ?)', email, hashPassword(password), db.now());
+  const s = await login({ email, password });
+  const setup = await req('POST', '/admin/api/2fa/setup', { headers: adminHeaders(s), cookie: s.cookie });
+  assert.equal(setup.status, 200);
+  const secret = setup.json.secret.replace(/\s/g, '');
+  assert.match(setup.json.uri, /^otpauth:\/\/totp\//);
+  const stored = await db.one('SELECT totp_secret FROM admins WHERE email = ?', email);
+  assert.ok(!stored.totp_secret.includes(secret));
+  const code = () => totp.hotp(totp.fromBase32(secret), Math.floor(Date.now() / 30000));
+  const wrongEnable = await req('POST', '/admin/api/2fa/enable', { headers: adminHeaders(s), cookie: s.cookie, body: { code: '000000' } });
+  assert.equal(wrongEnable.status, 400);
+  const en = await req('POST', '/admin/api/2fa/enable', { headers: adminHeaders(s), cookie: s.cookie, body: { code: code() } });
+  assert.equal(en.status, 200, en.text);
+
+  const noCode = await req('POST', '/admin/api/login', { headers: { origin: BASE }, body: { email, password } });
+  assert.equal(noCode.status, 401);
+  assert.equal(noCode.json.need2fa, true);
+  assert.equal(noCode.headers.get('set-cookie'), null);
+  const badCode = await req('POST', '/admin/api/login', { headers: { origin: BASE }, body: { email, password, code: '123456' } });
+  assert.equal(badCode.status, 401);
+  // the code used to enable 2FA cannot be replayed; wait for the next 30 s step if needed
+  await db.run('UPDATE admins SET totp_last = 0 WHERE email = ?', email);
+  const ok = await req('POST', '/admin/api/login', { headers: { origin: BASE }, body: { email, password, code: code() } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.totp, true);
+  const replay = await req('POST', '/admin/api/login', { headers: { origin: BASE }, body: { email, password, code: code() } });
+  assert.equal(replay.status, 401);
+  const s2 = { cookie: ok.headers.get('set-cookie').split(';')[0], csrf: ok.json.csrf };
+  await db.run('UPDATE admins SET totp_last = 0 WHERE email = ?', email);
+  const dis = await req('POST', '/admin/api/2fa/disable', { headers: adminHeaders(s2), cookie: s2.cookie, body: { password, code: code() } });
+  assert.equal(dis.status, 200, dis.text);
+  await freshLimits();
+});
+
+test('team & roles: members share the owner\'s sites; editor/viewer permissions enforced', async () => {
+  await freshLimits();
+  const add = (email, role) => req('POST', '/admin/api/team', { headers: adminHeaders(v2.s), cookie: v2.s.cookie, body: { email, role, password: 'TeamMember1234' } });
+  assert.equal((await add('editor@example.com', 'editor')).status, 201);
+  assert.equal((await add('viewer@example.com', 'viewer')).status, 201);
+  assert.equal((await add('editor@example.com', 'editor')).status, 400); // duplicate
+  assert.equal((await add('x@example.com', 'god')).status, 400);
+  const team = await req('GET', '/admin/api/team', { cookie: v2.s.cookie });
+  assert.equal(team.json.members.length, 3);
+
+  const ed = await login({ email: 'editor@example.com', password: 'TeamMember1234' });
+  const vw = await login({ email: 'viewer@example.com', password: 'TeamMember1234' });
+  const edSites = await req('GET', '/admin/api/sites', { cookie: ed.cookie });
+  assert.ok(edSites.json.sites.some((x) => x.id === v2.site.id));
+  const put = await req('PUT', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(ed), cookie: ed.cookie, body: { business_info: 'Redaktor yazdı' } });
+  assert.equal(put.status, 200, put.text);
+  const rot = await req('POST', `/admin/api/sites/${v2.site.id}/rotate-secret`, { headers: adminHeaders(ed), cookie: ed.cookie });
+  assert.equal(rot.status, 403);
+  const delSite = await req('DELETE', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(ed), cookie: ed.cookie });
+  assert.equal(delSite.status, 403);
+  const edTeam = await req('GET', '/admin/api/team', { cookie: ed.cookie });
+  assert.equal(edTeam.status, 403);
+  const bulkDel = await req('POST', `/admin/api/sites/${v2.site.id}/conversations/bulk`, { headers: adminHeaders(ed), cookie: ed.cookie, body: { ids: ['x'], action: 'delete' } });
+  assert.equal(bulkDel.status, 403);
+
+  const vGet = await req('GET', `/admin/api/sites/${v2.site.id}`, { cookie: vw.cookie });
+  assert.equal(vGet.status, 200);
+  const vPut = await req('PUT', `/admin/api/sites/${v2.site.id}`, { headers: adminHeaders(vw), cookie: vw.cookie, body: { name: 'viewer edit' } });
+  assert.equal(vPut.status, 403);
+  const vTest = await req('POST', `/admin/api/sites/${v2.site.id}/test-chat`, { headers: adminHeaders(vw), cookie: vw.cookie, body: { message: 'Salam' } });
+  assert.equal(vTest.status, 403);
+
+  // another account still cannot see these sites
+  await freshLimits();
+  const other = await login(ADMIN2);
+  assert.equal((await req('GET', `/admin/api/sites/${v2.site.id}`, { cookie: other.cookie })).status, 404);
+
+  const members = team.json.members.filter((m) => !m.primary);
+  const ownerSelf = team.json.members.find((m) => m.primary);
+  assert.equal((await req('PATCH', `/admin/api/team/${ownerSelf.id}`, { headers: adminHeaders(v2.s), cookie: v2.s.cookie, body: { role: 'viewer' } })).status, 404);
+  const rm = await req('DELETE', `/admin/api/team/${members[0].id}`, { headers: adminHeaders(v2.s), cookie: v2.s.cookie });
+  assert.equal(rm.status, 200);
+  const gone = await req('GET', '/admin/api/me', { cookie: ed.cookie });
+  assert.equal(gone.status, 401); // removed member's session is gone
+});

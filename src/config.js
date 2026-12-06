@@ -65,6 +65,9 @@ const config = {
   retentionDays: int('RETENTION_DAYS', 90),
   // Platform-wide daily token cap across all sites (0 = off). Protects your OpenAI bill.
   globalDailyTokenLimit: int('GLOBAL_DAILY_TOKEN_LIMIT', 0),
+  // Shown in the admin panel as "AI calls today / limit". Gemini's free tier caps requests per day
+  // (the exact number depends on the model and changes over time), so this is an estimate you can override.
+  aiDailyCallLimit: int('AI_DAILY_CALL_LIMIT', /googleapis|gemini/i.test(env.OPENAI_BASE_URL || '') ? 1000 : 0),
 
   limits: {
     widgetPerMinutePerIp: int('WIDGET_RATE_PER_MIN', 20),
