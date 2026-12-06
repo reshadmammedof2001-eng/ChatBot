@@ -325,3 +325,18 @@ test('[audit #5] token reservation cannot overshoot the daily limit under concur
   for (let i = 0; i < 10; i++) if (sitesMod.reserveTokens(fake, 4000)) ok++;
   assert.equal(ok, 2);
 });
+
+test('strict mode: bot is restricted to site info even if a legacy setting asks for general help', async () => {
+  const row = db.get().prepare('SELECT settings FROM sites WHERE id = ?').get(ctx.site.id);
+  const legacy = { ...JSON.parse(row.settings), allowGeneralHelp: true };
+  db.get().prepare('UPDATE sites SET settings = ?, daily_token_limit = 200000 WHERE id = ?').run(JSON.stringify(legacy), ctx.site.id);
+  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(ctx.site.id);
+  const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Mənə Python kodu yaz' } });
+  assert.equal(r.status, 200, r.text);
+  const sys = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).at(-1).body.messages[0].content;
+  assert.match(sys, /YEGANƏ bilik mənbəyin/);
+  assert.match(sys, /Saytdan kənar HƏR NÖVLÜ sorğudan nəzakətlə imtina et/);
+  assert.doesNotMatch(sys, /ümumi suallarda da/);
+  const s = await req('GET', `/admin/api/sites/${ctx.site.id}`, { cookie: ctx.s1.cookie });
+  assert.equal(s.json.site.settings.allowGeneralHelp, undefined); // legacy option is dropped
+});

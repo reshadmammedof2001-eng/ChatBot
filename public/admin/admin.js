@@ -170,7 +170,6 @@
       color: h('input', { type: 'color', value: st.primaryColor }),
       position: h('select', null, h('option', { value: 'right' }, 'Sağ'), h('option', { value: 'left' }, 'Sol')),
       language: h('input', { type: 'text', value: st.language, placeholder: 'auto' }),
-      general: h('input', { type: 'checkbox', checked: st.allowGeneralHelp }),
       moderation: h('input', { type: 'checkbox', checked: st.moderation }),
       active: h('input', { type: 'checkbox', checked: s.active }),
       limit: h('input', { type: 'number', value: s.daily_token_limit, min: 1000 }),
@@ -192,7 +191,6 @@
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Cavab dili ', h('span', { class: 'hint' }, '(auto = istifadəçinin dili)')), f.language),
         h('div', null, h('label', null, 'Gündəlik token limiti ', h('span', { class: 'hint' }, '(xərcə nəzarət)')), f.limit)),
-      h('label', { class: 'check' }, f.general, 'Ümumi suallara da kömək etsin (saytdan kənar mövzular)'),
       h('label', { class: 'check' }, f.moderation, 'OpenAI moderasiyası (zərərli məzmunu bloklayır)'),
       h('label', { class: 'check' }, f.active, 'Aktiv'),
       h('h3', null, '🔔 Bildirişlər — müştəri problemi / sifariş olduqda dərhal xəbər alın'),
@@ -208,7 +206,7 @@
             name: f.name.value, allowed_origins: f.origins.value, daily_token_limit: Number(f.limit.value), active: f.active.checked,
             settings: {
               botName: f.botName.value, welcomeMessage: f.welcome.value, primaryColor: f.color.value, position: f.position.value,
-              language: f.language.value, allowGeneralHelp: f.general.checked, moderation: f.moderation.checked,
+              language: f.language.value, moderation: f.moderation.checked,
               notifyTelegramChatId: f.tg.value, notifyEmail: f.email.value, webhookUrl: f.webhook.value, webhookSecret: f.webhookSecret.value,
             },
           });

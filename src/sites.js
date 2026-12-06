@@ -8,7 +8,6 @@ const DEFAULT_SETTINGS = {
   primaryColor: '#2563eb',
   position: 'right', // right | left
   language: 'auto',
-  allowGeneralHelp: true, // site mövzusundan kənar ümumi suallara da kömək etsin
   moderation: true,
   notifyTelegramChatId: '',
   notifyEmail: '',
@@ -20,10 +19,12 @@ const COLOR_RE = /^#[0-9a-f]{6}$/i;
 
 function parseSite(row) {
   if (!row) return null;
+  const settings = { ...DEFAULT_SETTINGS, ...JSON.parse(row.settings || '{}') };
+  delete settings.allowGeneralHelp; // removed option: the bot always answers only from site info
   return {
     ...row,
     allowed_origins: JSON.parse(row.allowed_origins || '[]'),
-    settings: { ...DEFAULT_SETTINGS, ...JSON.parse(row.settings || '{}') },
+    settings,
     active: !!row.active,
   };
 }

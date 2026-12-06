@@ -192,7 +192,6 @@ function validateSiteInput(body, existing) {
     }
     if (s.position !== undefined) next.position = s.position === 'left' ? 'left' : 'right';
     if (s.language !== undefined) next.language = cleanText(s.language, 40) || 'auto';
-    if (s.allowGeneralHelp !== undefined) next.allowGeneralHelp = !!s.allowGeneralHelp;
     if (s.moderation !== undefined) next.moderation = !!s.moderation;
     if (s.notifyTelegramChatId !== undefined) {
       const v = cleanText(String(s.notifyTelegramChatId), 70);

@@ -6,7 +6,7 @@ Bu layihə hazır, real işləyən **chatbot platformasıdır**:
 - **OpenAI API** ilə işləyir (default `gpt-4o-mini`, istənilən modelə dəyişmək olar).
 - Saytınız haqqında verdiyiniz məlumatlara (**bilik bazası**) əsasən müştərilərə cavab verir: xidmətlər, qiymətlər, iş saatları, FAQ.
 - Müştərinin **problemi, şikayəti, sifarişi və ya geri zəng istəyi** olduqda əvvəlcə həll yolu axtarır, olmadıqda ad/əlaqə məlumatını toplayıb **sizə dərhal bildiriş göndərir** — Telegram, e-poçt və/və ya webhook ilə — və admin paneldə **bilet** açır.
-- Saytdan kənar **ümumi suallara da** kömək edə bilir (istəsəniz söndürə bilərsiniz).
+- **Yalnız sizin verdiyiniz məlumatlarla** cavab verir: saytdan kənar mövzularda (ümumi bilik, kod, tərcümə, esse və s.) kömək etmir. Bilik bazasında cavab yoxdursa uydurmur, sualı sizə ötürməyi təklif edir.
 - **Bir serverdən bir neçə sayt** idarə olunur (multi-tenant), hər birinin öz açarı, bilik bazası və ayarları var.
 - Öz interfeysini qurmaq istəyənlər üçün **REST API** var.
 
