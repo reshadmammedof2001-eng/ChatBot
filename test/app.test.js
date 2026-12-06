@@ -148,6 +148,7 @@ test('embed: blocked for non-allowed referer and non-iframe navigation; CSP fram
   const m = ok.text.match(/name="cb-config" content="([^"]+)"/);
   const cfg = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
   assert.ok(cfg.token);
+  assert.equal(cfg.po, SITE_ORIGIN); // exact parent origin for postMessage
   assert.equal(cfg.secret, undefined);
   ctx.token = cfg.token;
   const sub = await req('GET', `/embed/${pk}`, { headers: { referer: 'https://a.example.org/' } });
@@ -650,6 +651,12 @@ test('working hours: validation, open/closed logic, offline flag in the widget a
   const night = { ...wh, from: '20:00', to: '02:00' };
   assert.equal(hours.isOpen(night, new Date('2026-12-08T21:00:00Z')), true); // Wed 01:00 Baku, shift started Tue
   assert.equal(hours.isOpen({ enabled: false }), true);
+  for (const [inp, want] of [['Asia/Baku', 'Asia/Baku'], ['asia/baku', 'Asia/Baku'], ['Bakı', 'Asia/Baku'], ['UTC+4', 'Etc/GMT-4'], ['GMT-05:00', 'Etc/GMT+5'], ['Istanbul', 'Europe/Istanbul']]) {
+    assert.equal(hours.resolveTimeZone(inp), want, inp);
+  }
+  const tzOk = await v2.adm('', 'PUT', { settings: { workingHours: { enabled: false, timezone: 'Europe/Istanbul', days: ['mon'] } } });
+  assert.equal(tzOk.status, 200, tzOk.text);
+  assert.equal(tzOk.json.site.settings.workingHours.timezone, 'Europe/Istanbul');
   const bad = await v2.adm('', 'PUT', { settings: { workingHours: { enabled: true, timezone: 'Mars/Base', days: ['mon'] } } });
   assert.equal(bad.status, 400);
   // closed every day → offline right now
@@ -789,4 +796,19 @@ test('team & roles: members share the owner\'s sites; editor/viewer permissions 
   assert.equal(rm.status, 200);
   const gone = await req('GET', '/admin/api/me', { cookie: ed.cookie });
   assert.equal(gone.status, 401); // removed member's session is gone
+});
+
+test('public install guide: shareable page with snippet, platforms and no secrets', async () => {
+  const pk = v2.site.public_key;
+  const r = await req('GET', `/install/${pk}`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /text\/html/);
+  assert.ok(r.text.includes(`data-site-key=&quot;${pk}&quot;`));
+  for (const p of ['WordPress', 'Wix', 'Shopify', 'Tilda', 'Google Tag Manager', 'data-chatbot-ask', 'SecureChatbot.ask']) assert.ok(r.text.includes(p), p);
+  assert.doesNotMatch(r.text, /sk_[A-Za-z0-9]/);
+  assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.equal((await req('GET', '/install/pk_doesnotexist12345')).status, 404);
+  assert.equal((await req('GET', '/install/<script>')).status, 404);
+  const js = await req('GET', '/static/install/install.js');
+  assert.equal(js.status, 200);
 });

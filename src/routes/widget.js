@@ -58,7 +58,7 @@ router.get('/embed/:pk', embedLimiter, async (req, res, next) => {
   let cfg;
   if (!site.active) {
     // Deactivated: show a clear message inside the widget; no chat token is issued.
-    cfg = { ...sites.publicConfig(site), inactive: true, token: '', pk: site.public_key };
+    cfg = { ...sites.publicConfig(site), inactive: true, token: '', pk: site.public_key, po: parentOrigin };
   } else {
     const conversationId = 'w' + site.id + ':' + randomToken(18);
     const token = signToken({
@@ -67,7 +67,7 @@ router.get('/embed/:pk', embedLimiter, async (req, res, next) => {
       o: parentOrigin,
       exp: Math.floor(Date.now() / 1000) + config.limits.widgetTokenTtlSec,
     });
-    cfg = { ...sites.publicConfig(site), token, pk: site.public_key };
+    cfg = { ...sites.publicConfig(site), token, pk: site.public_key, po: parentOrigin };
   }
 
   const frameAncestors = site.allowed_origins.join(' ');

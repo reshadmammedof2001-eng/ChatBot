@@ -52,6 +52,38 @@
   function opts(list, cur) {
     return list.map(function (o) { return h('option', { value: o[0], selected: String(cur || '') === o[0] ? true : null }, o[1]); });
   }
+  // ---------- time zones (select instead of free text) ----------
+  var TZ_POPULAR = [['Asia/Baku', 'Bakı'], ['Europe/Istanbul', 'İstanbul'], ['Europe/Moscow', 'Moskva'], ['Asia/Tbilisi', 'Tbilisi'], ['Asia/Dubai', 'Dubay'],
+    ['Asia/Tashkent', 'Daşkənd'], ['Asia/Almaty', 'Almatı'], ['Europe/Kyiv', 'Kiyev'], ['Europe/London', 'London'], ['Europe/Berlin', 'Berlin'], ['Europe/Paris', 'Paris'],
+    ['America/New_York', 'Nyu-York'], ['America/Los_Angeles', 'Los-Anceles'], ['UTC', 'UTC']];
+  function tzOffset(tz) {
+    try {
+      var p = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'shortOffset' }).formatToParts(new Date());
+      var n = p.filter(function (x) { return x.type === 'timeZoneName'; })[0];
+      return n ? n.value.replace('GMT', 'UTC').replace(/^UTC$/, 'UTC+0') : '';
+    } catch (e) { return ''; }
+  }
+  function tzNow(tz) {
+    try {
+      var p = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+      var g = function (t) { return (p.filter(function (x) { return x.type === t; })[0] || {}).value || ''; };
+      var az = { Mon: 'Bazar ertəsi', Tue: 'Çərşənbə axşamı', Wed: 'Çərşənbə', Thu: 'Cümə axşamı', Fri: 'Cümə', Sat: 'Şənbə', Sun: 'Bazar' };
+      return (az[g('weekday')] || g('weekday')) + ', ' + g('hour') + ':' + g('minute');
+    } catch (e) { return ''; }
+  }
+  function tzSelect(cur) {
+    cur = cur || 'Asia/Baku';
+    var all = [];
+    try { all = Intl.supportedValuesOf('timeZone'); } catch (e) { all = TZ_POPULAR.map(function (t) { return t[0]; }); }
+    var known = TZ_POPULAR.map(function (t) { return t[0]; }).concat(all);
+    var sel = h('select', null,
+      known.indexOf(cur) < 0 ? h('option', { value: cur, selected: true }, cur + ' (' + tzOffset(cur) + ')') : null,
+      h('optgroup', { label: 'Populyar' }, TZ_POPULAR.map(function (t) { return h('option', { value: t[0], selected: cur === t[0] ? true : null }, t[1] + ' (' + tzOffset(t[0]) + ')'); })),
+      h('optgroup', { label: 'Bütün saat qurşaqları' }, all.filter(function (z) { return !TZ_POPULAR.some(function (t) { return t[0] === z; }); })
+        .map(function (z) { return h('option', { value: z, selected: cur === z ? true : null }, z.replace(/_/g, ' ') + ' (' + tzOffset(z) + ')'); })));
+    return sel;
+  }
+
   function qs(obj) {
     return Object.keys(obj).filter(function (k) { return obj[k] !== '' && obj[k] !== undefined && obj[k] !== null; })
       .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(obj[k]); }).join('&');
@@ -365,13 +397,17 @@
       webhook: h('input', { type: 'url', value: st.webhookUrl, placeholder: 'https://...' }),
       webhookSecret: h('input', { type: 'password', value: st.webhookSecret, autocomplete: 'off' }),
       whOn: h('input', { type: 'checkbox', checked: wh.enabled }),
-      whTz: h('input', { type: 'text', value: wh.timezone || 'Asia/Baku', placeholder: 'Asia/Baku' }),
+      whTz: tzSelect(wh.timezone),
       whFrom: h('input', { type: 'time', value: wh.from || '09:00' }),
       whTo: h('input', { type: 'time', value: wh.to || '18:00' }),
       whMsg: h('input', { type: 'text', value: wh.offlineMessage || '', placeholder: 'məs. Hazırda iş saatı deyil. Nömrənizi qoyun, səhər sizə zəng edək.' }),
     };
     // Owner-only fields (where data goes, who can embed, on/off, cost) are read-only for editors.
     if (!can('owner')) ['origins', 'active', 'limit', 'tg', 'email', 'webhook', 'webhookSecret'].forEach(function (k) { f[k].disabled = true; f[k].title = 'Yalnız sahib dəyişə bilər'; });
+    var tzClock = h('p', { class: 'hint' });
+    function drawClock() { tzClock.textContent = '🕒 Seçilmiş saat qurşağında indi: ' + tzNow(f.whTz.value) + ' (' + tzOffset(f.whTz.value) + ')'; }
+    f.whTz.addEventListener('change', drawClock);
+    drawClock();
     var dayBoxes = DAYS.map(function (d) { return h('input', { type: 'checkbox', checked: (wh.days || ['mon', 'tue', 'wed', 'thu', 'fri']).indexOf(d[0]) >= 0, 'data-day': d[0] }); });
     var wm = st.welcomeMessages || {};
     var wmInputs = {};
@@ -453,6 +489,7 @@
         h('div', null, h('label', null, 'Başlayır'), f.whFrom),
         h('div', null, h('label', null, 'Bitir'), f.whTo),
         h('div', null, h('label', null, 'Saat qurşağı'), f.whTz)),
+      tzClock,
       h('label', null, 'Oflayn mesajı ', h('span', { class: 'hint' }, '(boş qalsa, müştərinin dilində standart mesaj)')), f.whMsg,
 
       h('h3', null, '🔔 Bildirişlər — müştəri problemi / sifariş olduqda dərhal xəbər alın'),
@@ -839,19 +876,71 @@
   // ---------- Install ----------
   function installTab(s) {
     var origin = location.origin;
-    var snippet = '<script src="' + origin + '/widget.js" data-site-key="' + s.public_key + '" async></' + 'script>';
-    var curl = 'curl -X POST ' + origin + '/api/v1/chat \\\n  -H "Authorization: Bearer sk_SIZIN_GIZLI_ACARINIZ" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"message":"Salam, qiymətləriniz nədir?","conversation_id":"musteri-12345"}\'';
+    var guide = origin + '/install/' + s.public_key;
+    function copy(text, where) {
+      navigator.clipboard.writeText(text).then(function () { flash(where, 'Kopyalandı ✓', true); }).catch(function () { flash(where, 'Kopyalamaq alınmadı — mətni əl ilə seçin'); });
+    }
+    // --- snippet builder ---
+    var o = {
+      lang: h('select', null, opts([['', 'Avtomatik (ziyarətçinin dili)'], ['az', 'Azərbaycan'], ['tr', 'Türkçe'], ['en', 'English'], ['ru', 'Русский'], ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español']], '')),
+      open: h('input', { type: 'checkbox' }),
+      delay: h('input', { type: 'number', min: 0, max: 600, value: 0 }),
+      nobtn: h('input', { type: 'checkbox' }),
+      pos: h('select', null, opts([['', 'Ayarlardakı kimi'], ['right', 'Sağ'], ['left', 'Sol']], '')),
+    };
+    var pre = h('pre', { class: 'code' });
+    function snippet() {
+      var a = ' data-site-key="' + s.public_key + '"';
+      if (o.lang.value) a += ' data-lang="' + o.lang.value + '"';
+      if (o.pos.value) a += ' data-position="' + o.pos.value + '"';
+      if (o.open.checked) { a += ' data-open="true"'; if (Number(o.delay.value) > 0) a += ' data-open-delay="' + Math.min(600, Math.floor(Number(o.delay.value))) + '"'; }
+      if (o.nobtn.checked) a += ' data-button="false"';
+      return '<script src="' + origin + '/widget.js"' + a + ' async></' + 'script>';
+    }
+    function draw() { pre.textContent = snippet(); }
+    [o.lang, o.open, o.delay, o.nobtn, o.pos].forEach(function (el) { el.addEventListener('input', draw); el.addEventListener('change', draw); });
+    draw();
+
+    var message = function () {
+      return 'Salam! Saytımıza chatbot əlavə etmək üçün təlimat:\n' + guide + '\n\n' +
+        'Qısaca: bu bir sətirlik kodu saytın bütün səhifələrində </body> teqindən əvvəl yerləşdirin:\n' + snippet() + '\n\n' +
+        'WordPress, Wix, Shopify, Tilda, Webflow, Google Tag Manager üçün addım-addım izah linkdədir.';
+    };
+    var share = h('div', { class: 'share' },
+      h('h3', null, '📤 Müştəriyə / proqramçıya göndərin'),
+      h('p', null, 'Bu link hər şeyi izah edən hazır təlimat səhifəsidir (kod, WordPress / Wix / Shopify / Tilda / Webflow / GTM addımları, düymələr, JS API). Linkdə gizli məlumat yoxdur.'),
+      h('div', { class: 'linkrow' }, h('input', { type: 'text', readonly: true, value: guide, onclick: function () { this.select(); } })),
+      h('div', { class: 'actions' },
+        h('button', { class: 'primary', onclick: function () { copy(guide, share); } }, '🔗 Linki kopyala'),
+        h('button', { onclick: function () { copy(message(), share); } }, '✉️ Hazır mesajı kopyala (WhatsApp / e-poçt)'),
+        h('a', { class: 'btn', href: guide, target: '_blank', rel: 'noopener' }, '👁 Təlimatı aç')));
+
+    var domainWarn = !s.allowed_origins.length
+      ? h('div', { class: 'msg warn' }, '⚠️ İcazəli domen yoxdur — widget heç bir saytda açılmayacaq. Müştərinin saytının ünvanını "⚙️ Ayarlar → İcazəli domenlər"-ə əlavə edin (məs. https://example.com və https://www.example.com).')
+      : h('p', { class: 'hint' }, 'İcazəli domenlər: ' + s.allowed_origins.join(', ') + ' — müştərinin saytı bu siyahıda olmalıdır.');
+
     var box = h('div', null,
-      h('h3', null, '1) Sayta widget əlavə et (ən asan yol)'),
-      h('p', null, 'Bu kodu saytınızın bütün səhifələrində </body> teqindən əvvəl yerləşdirin:'),
-      h('pre', { class: 'code' }, snippet),
-      h('div', { class: 'actions' }, h('button', { onclick: function () {
-        navigator.clipboard.writeText(snippet).then(function () { flash(box, 'Kopyalandı ✓', true); }).catch(function () { flash(box, 'Kopyalamaq alınmadı — kodu əl ilə seçin'); });
-      } }, '📋 Kodu kopyala')),
-      h('p', { class: 'hint' }, 'Vacib: saytın domeni "Ayarlar → İcazəli domenlər" siyahısında olmalıdır, əks halda widget açılmayacaq. Açıq açar (pk_) ictimaidir — gizli deyil.'),
-      h('h3', null, '2) REST API (öz interfeysiniz / mobil tətbiq backend-i üçün)'),
-      h('p', null, 'Gizli açar (sk_) yalnız serverinizdə saxlanmalıdır — heç vaxt brauzer koduna qoymayın.'),
-      h('pre', { class: 'code' }, curl),
+      share,
+      domainWarn,
+      h('h3', null, '1) Widget kodu'),
+      h('div', { class: 'row3' },
+        h('div', null, h('label', null, 'Dil'), o.lang),
+        h('div', null, h('label', null, 'Düymənin yeri'), o.pos),
+        h('div', null, h('label', null, 'Avtomatik açılma (saniyə sonra)'), o.delay)),
+      h('label', { class: 'check' }, o.open, 'Səhifə açılanda chat avtomatik açılsın'),
+      h('label', { class: 'check' }, o.nobtn, 'Dairəvi düyməni gizlət (chat saytın öz düymələri ilə açılır)'),
+      pre,
+      h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () { copy(snippet(), box); } }, '📋 Kodu kopyala')),
+      h('p', { class: 'hint' }, 'Kodu saytın bütün səhifələrində </body> teqindən əvvəl yerləşdirin. Açıq açar (pk_) ictimaidir — gizli deyil.'),
+
+      h('h3', null, '2) Saytın öz düymələri ilə (kodsuz)'),
+      h('pre', { class: 'code' }, '<a href="#" data-chatbot-open>Bizə yazın</a>\n<button data-chatbot-ask="Çatdırılma neçə günə olur?">Çatdırılma?</button>'),
+      h('h3', null, '3) JavaScript API (proqramçılar üçün)'),
+      h('pre', { class: 'code' }, "SecureChatbot.open();  SecureChatbot.close();  SecureChatbot.toggle();\nSecureChatbot.ask('Qiymətlər nədir?');   // aç və sualı göndər\nSecureChatbot.setLanguage('en');\nSecureChatbot.on('ticket', function () { /* məs. gtag('event','generate_lead') */ });\n// hadisələr: ready, open, close, message, ticket (yazışma mətni sayta ötürülmür)"),
+
+      h('h3', null, '4) REST API — öz serveriniz / mobil tətbiq üçün'),
+      h('p', null, 'Widget-siz, öz interfeysinizdən bota sual göndərmək üçün. Gizli açar (sk_) yalnız serverdə saxlanmalıdır — onu heç vaxt sayt koduna, widget-ə və ya müştəriyə göndərilən təlimata qoymayın.'),
+      h('pre', { class: 'code' }, 'curl -X POST ' + origin + '/api/v1/chat \\\n  -H "Authorization: Bearer sk_SIZIN_GIZLI_ACARINIZ" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"message":"Salam, qiymətləriniz nədir?","conversation_id":"musteri-12345"}\''),
       h('h3', null, 'Açarlar'),
       h('p', null, 'Açıq açar: ', h('code', null, s.public_key)),
       can('owner') ? h('div', { class: 'actions' },
@@ -860,7 +949,7 @@
           api('POST', '/sites/' + s.id + '/rotate-secret').then(function (d) { renderSite(d.secret_key); }).catch(showErr);
         } }, '🔑 Gizli açarı yenilə'),
         h('button', { onclick: function () {
-          if (!confirm('Açıq açar dəyişsin? Saytdakı widget kodunu da yeniləməli olacaqsınız.')) return;
+          if (!confirm('Açıq açar dəyişsin? Saytdakı widget kodunu və müştəriyə göndərdiyiniz təlimat linkini də yeniləməli olacaqsınız.')) return;
           api('POST', '/sites/' + s.id + '/rotate-public').then(function () { openSite(s.id); }).catch(showErr);
         } }, 'Açıq açarı yenilə')) : h('p', { class: 'hint' }, 'Açarları yalnız sahib (owner) dəyişə bilər.'));
     return box;

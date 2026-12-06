@@ -55,7 +55,12 @@
       rate: 'Вы пишете слишком быстро. Подождите немного.', network: 'Ошибка соединения. Проверьте интернет.',
       forbidden: 'Чат не разрешён на этом сайте.', error: 'Произошла ошибка. Попробуйте ещё раз.' }
   };
+  // The page that embeds the widget (exact origin, from the server). Messages go only there.
+  var PARENT = cfg.po || '*';
+  function toParent(msg) { try { parent.postMessage(msg, PARENT); } catch (e) { /* ignore */ } }
   function pickLang() {
+    var q = /[?&]lang=([a-z]{2})\b/.exec(location.search);
+    if (q && I18N[q[1]]) return q[1]; // data-lang on the site's script tag
     if (cfg.language && I18N[cfg.language]) return cfg.language;
     var list = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']);
     for (var i = 0; i < list.length; i++) {
@@ -66,15 +71,19 @@
   }
   var lang = pickLang();
   var T = I18N[lang];
-  document.documentElement.lang = lang;
+  function applyLang() {
+    T = I18N[lang];
+    document.documentElement.lang = lang;
+    $input.placeholder = T.placeholder;
+    $input.setAttribute('aria-label', T.message);
+    $send.setAttribute('aria-label', T.send);
+    document.getElementById('closeBtn').setAttribute('aria-label', T.close);
+    document.querySelector('.status').textContent = cfg.inactive || cfg.offline ? T.offline : T.online;
+    document.querySelector('.foot').textContent = T.footer;
+  }
   document.title = 'Chat';
-  $input.placeholder = T.placeholder;
-  $input.setAttribute('aria-label', T.message);
-  $send.setAttribute('aria-label', T.send);
-  document.getElementById('closeBtn').setAttribute('aria-label', T.close);
-  document.querySelector('.status').textContent = cfg.inactive || cfg.offline ? T.offline : T.online;
+  applyLang();
   if (cfg.inactive || cfg.offline) document.querySelector('.status').classList.add('off');
-  document.querySelector('.foot').textContent = T.footer;
 
   // Welcome text: owner's message for this language > owner's main (Azerbaijani) message > built-in greeting.
   function welcomeText() {
@@ -86,9 +95,9 @@
 
   document.getElementById('botName').textContent = cfg.botName;
   if (/^#[0-9a-f]{6}$/i.test(cfg.primaryColor)) document.documentElement.style.setProperty('--c', cfg.primaryColor);
-  document.getElementById('closeBtn').addEventListener('click', function () { parent.postMessage({ type: 'cb:close' }, '*'); });
+  document.getElementById('closeBtn').addEventListener('click', function () { toParent({ type: 'cb:close' }); });
   // Non-sensitive look & feel for the loader button.
-  parent.postMessage({ type: 'cb:config', primaryColor: cfg.primaryColor, position: cfg.position }, '*');
+  toParent({ type: 'cb:config', primaryColor: cfg.primaryColor, position: cfg.position });
 
   // --- Token handling: reuse a still-valid token from a previous visit to keep history ---
   function tokenExp(t) {
@@ -179,9 +188,24 @@
   }
 
   // --- Init ---
+  // Commands from the embedding page (window.SecureChatbot API): only from our parent, exact origin.
+  var pending = [];
+  window.addEventListener('message', function (ev) {
+    if (ev.source !== parent || !cfg.po || ev.origin !== cfg.po) return;
+    var d = ev.data;
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'cb:lang' && I18N[d.lang]) { lang = d.lang; applyLang(); }
+    if (d.type === 'cb:ask' && typeof d.text === 'string' && !cfg.inactive) {
+      var text = d.text.trim().slice(0, 2000);
+      if (!text) return;
+      if (busy) pending.push(text); else send(text);
+    }
+  });
+
   if (cfg.inactive) {
     add('err', T.inactive);
     $input.disabled = true; $send.disabled = true;
+    toParent({ type: 'cb:ready' });
     return;
   }
   add('bot', welcomeText());
@@ -197,10 +221,16 @@
     if (busy) return;
     busy = true; $send.disabled = true;
     add('user', text);
+    toParent({ type: 'cb:message', role: 'user' });
     var t = typing();
     api('POST', '/api/widget/chat', { message: text, lang: lang }).then(function (r) {
       t.remove();
-      if (r.ok) { add('bot', r.data.reply); return; }
+      if (r.ok) {
+        add('bot', r.data.reply);
+        toParent({ type: 'cb:message', role: 'bot' });
+        if (r.data.ticketId) toParent({ type: 'cb:ticket', id: r.data.ticketId });
+        return;
+      }
       var code = r.data && r.data.code;
       if (code === 'token') { resetToken(); add('err', T.token); return; }
       if (code === 'rate' || r.status === 429 && !code) { add('err', T.rate); return; }
@@ -212,7 +242,9 @@
     }).catch(function () {
       t.remove(); add('err', T.network);
     }).then(function () {
-      busy = false; $send.disabled = false; $input.focus();
+      busy = false; $send.disabled = false;
+      if (document.hasFocus()) $input.focus(); // no focus stealing when the page sent the question
+      if (pending.length) send(pending.shift());
     });
   }
 
@@ -230,4 +262,5 @@
     $input.style.height = 'auto';
     $input.style.height = Math.min($input.scrollHeight, 120) + 'px';
   });
+  toParent({ type: 'cb:ready' });
 })();
