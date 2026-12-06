@@ -404,6 +404,71 @@
     };
     // Owner-only fields (where data goes, who can embed, on/off, cost) are read-only for editors.
     if (!can('owner')) ['origins', 'active', 'limit', 'tg', 'email', 'webhook', 'webhookSecret'].forEach(function (k) { f[k].disabled = true; f[k].title = 'Yalnız sahib dəyişə bilər'; });
+    // ---- Google Sheets helper: the key is generated and put into the script, the URL is built automatically ----
+    function sheetsHelper() {
+      var m = /[?&]key=([A-Za-z0-9_-]{16,})/.exec(st.webhookUrl || '');
+      var key = m ? m[1] : (function () { var a = new Uint8Array(18); crypto.getRandomValues(a); return Array.prototype.map.call(a, function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); })();
+      var script = [
+        "const KEY = '" + key + "';",
+        '',
+        'function doPost(e) {',
+        "  if (!e || e.parameter.key !== KEY) return ContentService.createTextOutput('forbidden');",
+        '  const data = JSON.parse(e.postData.contents);',
+        '  const t = data.ticket || {};',
+        '  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];',
+        '  if (sheet.getLastRow() === 0) {',
+        "    sheet.appendRow(['Tarix', 'Sayt', 'Bilet №', 'Növ', 'Təcililik', 'Ad', 'Əlaqə', 'Xülasə']);",
+        "    sheet.getRange(1, 1, 1, 8).setFontWeight('bold');",
+        '    sheet.setFrozenRows(1);',
+        '  }',
+        "  const NOV = { problem: 'Problem', complaint: 'Şikayət', sales_lead: 'Satış', callback: 'Zəng istəyi', question: 'Sual', other: 'Digər' };",
+        "  const TECIL = { low: 'Aşağı', normal: 'Normal', high: 'Yüksək' };",
+        '  sheet.appendRow([',
+        "    new Date(), (data.site || {}).name || '', t.id || '', NOV[t.category] || t.category || '',",
+        "    TECIL[t.urgency] || t.urgency || '', t.customer_name || '',",
+        "    t.customer_contact ? \"'\" + t.customer_contact : '', t.summary || ''",
+        '  ]);',
+        "  return ContentService.createTextOutput('ok');",
+        '}'].join('\n');
+      var urlIn = h('input', { type: 'url', placeholder: 'https://script.google.com/macros/s/.../exec' });
+      if (/script\.google\.com/.test(st.webhookUrl || '')) urlIn.value = String(st.webhookUrl).split('?')[0];
+      var out = h('div');
+      var box = h('details', { class: 'guide' }, h('summary', null, '📊 Müraciətləri Google Sheets cədvəlinə yazmaq (asan qoşulma, ~3 dəqiqə)'),
+        h('ol', null,
+          h('li', null, 'sheets.google.com → yeni boş cədvəl yaradın.'),
+          h('li', null, 'Cədvəldə menyudan: Extensions (Genişləndirmələr) → Apps Script. Açılan pəncərədəki bütün kodu silin.'),
+          h('li', null, 'Aşağıdakı kodu kopyalayıb ora yapışdırın və 💾 (Save) basın. Gizli açar artıq kodun içindədir — heç nə dəyişməyin.')),
+        h('pre', { class: 'code' }, script),
+        h('div', { class: 'actions' }, h('button', { onclick: function () {
+          navigator.clipboard.writeText(script).then(function () { flash(box, 'Kod kopyalandı ✓', true); }).catch(function () { flash(box, 'Kopyalanmadı — kodu əl ilə seçin'); });
+        } }, '📋 Kodu kopyala')),
+        h('ol', { start: 4 },
+          h('li', null, 'Sağ yuxarıda mavi "Deploy" → "New deployment" → ⚙️ işarəsi → "Web app".'),
+          h('li', null, '"Execute as": Me (siz). "Who has access": Anyone (Hər kəs) — bu mütləqdir. → "Deploy".'),
+          h('li', null, 'Google icazə istəyəcək: "Authorize access" → hesabınız → "Advanced" (Ətraflı) → "Go to … (unsafe)" → "Allow". (Bu sizin öz skriptinizdir.)'),
+          h('li', null, 'Göstərilən "Web app URL"-i (sonu /exec) kopyalayın, aşağıya yapışdırın və düyməni basın:')),
+        urlIn,
+        h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
+          var u = urlIn.value.trim().split('?')[0];
+          if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u)) { flash(box, 'Link "https://script.google.com/macros/s/.../exec" formatında olmalıdır. "Deploy" sonrası göstərilən "Web app URL"-i kopyalayın (Library URL yox).'); return; }
+          f.webhook.value = u + '?key=' + key;
+          f.webhookSecret.value = '';
+          put(out, h('p', { class: 'hint' }, '⏳ Yadda saxlanır və test göndərilir…'));
+          // Saved without re-rendering the page, so the result stays visible here.
+          api('PUT', '/sites/' + s.id, { settings: { webhookUrl: f.webhook.value, webhookSecret: '' } }).then(function (d) {
+            var usage = state.site.usage_today; state.site = d.site; state.site.usage_today = usage;
+            return api('POST', '/sites/' + s.id + '/test-notify').then(function (d) {
+              var err = (d.errors || {}).webhook;
+              put(out, err ? h('div', { class: 'msg warn' }, '❌ ' + err)
+                : h('div', { class: 'msg ok' }, '✅ Qoşuldu! Cədvəlinizi açın — "Bu test bildirişidir" sətri görünməlidir. Bundan sonra hər yeni müraciət avtomatik cədvələ düşəcək.'));
+            });
+          }).catch(function (e) { put(out, h('div', { class: 'msg warn' }, '❌ ' + e.message)); });
+        } }, '🔗 Qoş və yoxla')),
+        out,
+        h('p', { class: 'hint' }, 'Skripti sonradan dəyişsəniz: Deploy → Manage deployments → ✏️ → Version: New version → Deploy (link eyni qalır).'));
+      return box;
+    }
+
     var tzClock = h('p', { class: 'hint' });
     function drawClock() { tzClock.textContent = '🕒 Seçilmiş saat qurşağında indi: ' + tzNow(f.whTz.value) + ' (' + tzOffset(f.whTz.value) + ')'; }
     f.whTz.addEventListener('change', drawClock);
@@ -500,6 +565,7 @@
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Telegram chat ID'), f.tg),
         h('div', null, h('label', null, 'E-poçt ', h('span', { class: 'hint' }, '(serverdə SMTP_HOST, SMTP_USER, SMTP_PASS lazımdır)')), f.email)),
+      can('owner') ? sheetsHelper() : null,
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Webhook URL ', h('span', { class: 'hint' }, '(HMAC imzalı POST)')), f.webhook),
         h('div', null, h('label', null, 'Webhook sirri'), f.webhookSecret)),
@@ -522,7 +588,9 @@
         can('editor') ? h('button', { onclick: function () {
           api('POST', '/sites/' + s.id + '/test-notify').then(function (d) {
             var names = { telegram: 'Telegram', email: 'E-poçt', webhook: 'Webhook' }, words = { sent: '✅ göndərildi', skipped: '— qurulmayıb', error: '❌ xəta' };
-            flash(card, 'Nəticə: ' + Object.keys(d.results).map(function (k) { return names[k] + ' ' + (words[d.results[k]] || d.results[k]); }).join(', '), true);
+            var errs = d.errors || {};
+            var anyErr = Object.keys(errs).length > 0;
+            flash(card, 'Nəticə: ' + Object.keys(d.results).map(function (k) { return names[k] + ' ' + (words[d.results[k]] || d.results[k]) + (errs[k] ? ' (' + errs[k] + ')' : ''); }).join(', '), !anyErr);
           }).catch(function (e) { flash(card, e.message); });
         } }, 'Test bildirişi göndər') : null,
         can('owner') ? h('button', { class: 'danger', onclick: function () {

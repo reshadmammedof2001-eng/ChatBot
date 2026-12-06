@@ -99,8 +99,30 @@ async function sendWebhook(url, secret, payload) {
   // Redirects are never followed (SSRF), but a 3xx answer means the receiver got the POST:
   // e.g. Google Apps Script runs doPost and then answers 302 to googleusercontent.com.
   const res = await withTimeout(safeFetch(url, { method: 'POST', headers, body, redirect: 'manual' }));
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    let loc = null;
+    try { loc = new URL(res.headers.get('location') || '', url); } catch { /* no location */ }
+    if (loc && /(^|\.)accounts\.google\.com$/.test(loc.hostname)) {
+      throw new Error('Google giriş istəyir: Apps Script-də "Who has access" = "Anyone" seçin və yenidən Deploy edin');
+    }
+    // Google Apps Script answers from script.googleusercontent.com: read it once to see the script's own reply.
+    if (loc && loc.protocol === 'https:' && loc.hostname === 'script.googleusercontent.com') {
+      const r2 = await withTimeout(safeFetch(loc.href, { method: 'GET', redirect: 'manual' }));
+      const txt = (await r2.text().catch(() => '')).slice(0, 2000);
+      if (txt.trim() === 'forbidden') throw new Error('Açar (key) uyğun gəlmir: linkdəki ?key= skriptdəki KEY ilə eyni olmalıdır');
+      if (/doPost/.test(txt)) throw new Error('Skriptdə doPost tapılmadı: kodu yapışdırıb Save edin, sonra Deploy → New deployment');
+      if (/<html/i.test(txt) && !r2.ok) throw new Error(`Google skript xətası (HTTP ${r2.status}) — skripti yoxlayın`);
+    }
+    return 'sent';
+  }
+  if (!res.ok) {
+    const txt = (await res.text().catch(() => '')).slice(0, 2000);
+    if (res.status === 404 && /google\.com$/.test(new URL(url).hostname)) throw new Error('Link tapılmadı (404): Web app URL-i düzgün kopyalayın (sonu /exec olmalıdır)');
+    if (/doPost/.test(txt)) throw new Error('Skriptdə doPost tapılmadı: kodu yapışdırıb Save edin, sonra yenidən Deploy edin');
+    throw new Error(`Webhook HTTP ${res.status}`);
+  }
   await res.body?.cancel().catch(() => {});
-  if (!(res.ok || (res.status >= 300 && res.status < 400))) throw new Error(`Webhook HTTP ${res.status}`);
   return 'sent';
 }
 
@@ -109,6 +131,7 @@ async function notifyOwner(site, ticket) {
   const s = site.settings;
   const text = formatText(site, ticket);
   const results = {};
+  const errors = {};
   const jobs = [
     ['telegram', () => sendTelegram(s.notifyTelegramChatId, text)],
     ['email', () => sendEmail(s.notifyEmail, `[${site.name}] ${CATEGORY_LABEL[ticket.category] || 'Bildiriş'} (#${ticket.id})`, text)],
@@ -119,9 +142,11 @@ async function notifyOwner(site, ticket) {
   await Promise.all(jobs.map(async ([name, fn]) => {
     try { results[name] = await fn(); } catch (e) {
       results[name] = 'error';
+      errors[name] = String(e.message || e).slice(0, 300);
       console.error(`[notify] ${name} failed for site ${site.id}: ${e.message}`);
     }
   }));
+  Object.defineProperty(results, 'errors', { value: errors, enumerable: false });
   return results;
 }
 

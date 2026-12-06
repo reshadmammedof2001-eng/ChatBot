@@ -386,7 +386,7 @@ router.post('/sites/:id/test-notify', requireAdmin, role('editor'), async (req, 
     id: 0, category: 'other', urgency: 'low', summary: 'Bu test bildirişidir. Bildiriş kanalınız düzgün işləyir ✅',
     customer_name: null, customer_contact: null,
   });
-  res.json({ results });
+  res.json({ results, errors: results.errors || {} });
 });
 
 require('./admin-extra')(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES, failKey, isLocked, recordFailure });
