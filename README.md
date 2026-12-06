@@ -44,6 +44,15 @@ npm start
 
 Brauzerdə `PUBLIC_URL/admin/` ünvanını açıb daxil olun.
 
+### ▲ Vercel + Neon Postgres ilə (tövsiyə olunan)
+
+Vercel-də disk müvəqqəti olduğu üçün məlumatlar **Neon Postgres**-də saxlanılır (`DATABASE_URL`/`POSTGRES_URL` təyin olunanda kod avtomatik Postgres-ə keçir; lokalda SQLite işləyir).
+
+1. Vercel layihəsini yaradın, **Storage → Create Database → Neon** seçib layihəyə qoşun (`DATABASE_URL` avtomatik əlavə olunur).
+2. Environment Variables (Sensitive): `OPENAI_API_KEY`, `SESSION_SECRET` (≥32 simvol), `SETUP_TOKEN` (≥20 simvol), `CRON_SECRET`; plain: `NODE_ENV=production`. İstəyə görə `PUBLIC_URL` (xüsusi domen üçün), `GLOBAL_DAILY_TOKEN_LIMIT`.
+3. Deploy edin. `https://<domen>/admin/` açılanda **"İlk quraşdırma"** forması çıxır: `SETUP_TOKEN` + e-poçt + şifrə ilə ilk admini yaradın. Admin yarandıqdan sonra bu forma həmişəlik bağlanır.
+4. Rate-limit və giriş kilidləri DB-də saxlanılır (bütün serverless instansiyalarda işləyir); köhnə məlumatlar hər gün Vercel Cron (`/api/cron/purge`) ilə silinir.
+
 ### Docker ilə
 
 ```bash
