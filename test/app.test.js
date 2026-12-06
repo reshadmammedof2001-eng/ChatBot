@@ -183,7 +183,7 @@ test('widget chat: customer problem creates a ticket (owner notified)', async ()
 });
 
 test('widget history returns only this conversation', async () => {
-  const r = await req('GET', '/api/widget/history', { headers: widgetHeaders() });
+  const r = await req('POST', '/api/widget/history', { headers: widgetHeaders(), body: {} });
   assert.equal(r.status, 200);
   assert.ok(r.json.messages.length >= 6);
   assert.ok(r.json.messages.every((m) => ['user', 'assistant'].includes(m.role)));

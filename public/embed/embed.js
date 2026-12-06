@@ -4,7 +4,6 @@
   try { cfg = JSON.parse(document.querySelector('meta[name="cb-config"]').getAttribute('content')); } catch (e) { return; }
 
   var $messages = document.getElementById('messages');
-  var $form = document.getElementById('form');
   var $input = document.getElementById('input');
   var $send = document.getElementById('send');
   var STORE_KEY = 'cb:' + cfg.pk;
@@ -107,7 +106,7 @@
   // --- Init ---
   if (cfg.welcomeMessage) add('bot', cfg.welcomeMessage);
   if (resumed) {
-    api('GET', '/api/widget/history').then(function (r) {
+    api('POST', '/api/widget/history', {}).then(function (r) {
       if (!r.ok) { resetToken(); return; }
       (r.data.messages || []).forEach(function (m) { add(m.role === 'user' ? 'user' : 'bot', m.content); });
     }).catch(function () {});
@@ -130,15 +129,15 @@
     });
   }
 
-  $form.addEventListener('submit', function (e) {
-    e.preventDefault();
+  function submit() {
     var text = $input.value.trim();
     if (!text) return;
     $input.value = ''; $input.style.height = '';
     send(text.slice(0, 2000));
-  });
+  }
+  $send.addEventListener('click', submit);
   $input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $form.requestSubmit(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
   });
   $input.addEventListener('input', function () {
     $input.style.height = 'auto';

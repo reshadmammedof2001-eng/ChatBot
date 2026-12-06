@@ -116,7 +116,7 @@ router.post('/api/widget/chat', ipLimiter, requireWidget, convLimiter, async (re
   }
 });
 
-router.get('/api/widget/history', ipLimiter, requireWidget, (req, res) => {
+router.post('/api/widget/history', ipLimiter, requireWidget, (req, res) => {
   res.json({ messages: bot.history(req.widget.c, 50) });
 });
 
