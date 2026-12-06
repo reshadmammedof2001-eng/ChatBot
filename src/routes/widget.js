@@ -1,0 +1,123 @@
+'use strict';
+const express = require('express');
+const fs = require('node:fs');
+const path = require('node:path');
+const rateLimit = require('express-rate-limit');
+const { config } = require('../config');
+const sites = require('../sites');
+const bot = require('../bot');
+const { signToken, verifyToken, originAllowed, normalizeOrigin, randomToken, ipHash } = require('../security');
+
+const router = express.Router();
+const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
+const EMBED_TEMPLATE = fs.readFileSync(path.join(PUBLIC_DIR, 'embed', 'embed.html'), 'utf8');
+
+function escapeHtmlAttr(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// Loader script: can be included from any site.
+router.get('/widget.js', (req, res) => {
+  res.set({
+    'Content-Type': 'application/javascript; charset=utf-8',
+    'Cache-Control': 'public, max-age=300',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Access-Control-Allow-Origin': '*',
+  });
+  res.sendFile(path.join(PUBLIC_DIR, 'widget.js'));
+});
+
+// The chat UI, loaded inside an iframe on the customer's site.
+// Browser-enforced protection: CSP frame-ancestors = the site's allowed origins.
+router.get('/embed/:pk', (req, res) => {
+  const site = sites.byPublicKey(req.params.pk);
+  if (!site) return res.status(404).type('text').send('Not found');
+  if (!site.allowed_origins.length) {
+    return res.status(403).type('text').send('Bu sayt üçün icazəli domen təyin edilməyib (admin paneldə "İcazəli domenlər").');
+  }
+
+  const fetchDest = req.get('sec-fetch-dest');
+  if (fetchDest && fetchDest !== 'iframe') return res.status(403).type('text').send('Yalnız iframe daxilində işləyir.');
+
+  const referer = req.get('referer');
+  const parentOrigin = referer ? normalizeOrigin(referer) : null;
+  if (parentOrigin && parentOrigin !== config.publicOrigin && !originAllowed(parentOrigin, site.allowed_origins)) {
+    return res.status(403).type('text').send('Bu domen üçün icazə yoxdur.');
+  }
+
+  const conversationId = 'w' + site.id + ':' + randomToken(18);
+  const token = signToken({
+    s: site.id,
+    c: conversationId,
+    o: parentOrigin,
+    exp: Math.floor(Date.now() / 1000) + config.limits.widgetTokenTtlSec,
+  });
+  const cfg = { ...sites.publicConfig(site), token, pk: site.public_key };
+
+  const frameAncestors = site.allowed_origins.join(' ');
+  res.set({
+    'Content-Security-Policy': [
+      "default-src 'none'",
+      "script-src 'self'",
+      "style-src 'self'",
+      "img-src 'self' data:",
+      "connect-src 'self'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      `frame-ancestors ${frameAncestors}`,
+    ].join('; '),
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.removeHeader('X-Frame-Options');
+  res.type('html').send(EMBED_TEMPLATE.replace('__CONFIG__', escapeHtmlAttr(JSON.stringify(cfg))));
+});
+
+// ---- Widget JSON API (called only from our own iframe => same origin) ----
+const ipLimiter = rateLimit({
+  windowMs: 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false,
+  message: { error: 'Çox sürətli yazırsınız. Bir az gözləyin.' },
+});
+const convLimiter = rateLimit({
+  windowMs: 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => 'c:' + (req.widget?.c || 'none'),
+  message: { error: 'Çox sürətli yazırsınız. Bir az gözləyin.' },
+});
+
+function requireWidget(req, res, next) {
+  const origin = req.get('origin');
+  if (origin !== config.publicOrigin) return res.status(403).json({ error: 'Forbidden' });
+  const auth = req.get('authorization') || '';
+  const payload = verifyToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+  if (!payload) return res.status(401).json({ error: 'Sessiya bitib. Səhifəni yeniləyin.', code: 'token' });
+  const site = sites.byPublicKey(req.get('x-site-key'));
+  if (!site || site.id !== payload.s) return res.status(401).json({ error: 'Sessiya etibarsızdır.', code: 'token' });
+  if (payload.o && !originAllowed(payload.o, site.allowed_origins)) {
+    return res.status(403).json({ error: 'Bu domen üçün icazə ləğv edilib.' });
+  }
+  req.widget = payload;
+  req.site = site;
+  next();
+}
+
+router.post('/api/widget/chat', ipLimiter, requireWidget, convLimiter, async (req, res) => {
+  const message = req.body?.message;
+  if (typeof message !== 'string') return res.status(400).json({ error: 'Mesaj tələb olunur' });
+  try {
+    const out = await bot.chat({
+      site: req.site, conversationId: req.widget.c, message, channel: 'widget',
+      meta: { origin: req.widget.o, ipHash: ipHash(req) },
+    });
+    res.json({ reply: out.reply, ticketId: out.ticketId });
+  } catch (e) {
+    if (e instanceof bot.ChatError) return res.status(e.status).json({ error: e.message, code: e.code });
+    console.error('[widget/chat]', e);
+    res.status(500).json({ error: 'Daxili xəta' });
+  }
+});
+
+router.get('/api/widget/history', ipLimiter, requireWidget, (req, res) => {
+  res.json({ messages: bot.history(req.widget.c, 50) });
+});
+
+module.exports = router;

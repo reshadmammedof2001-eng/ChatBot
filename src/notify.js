@@ -1,0 +1,107 @@
+'use strict';
+const crypto = require('node:crypto');
+const { config } = require('./config');
+const { assertPublicHttpsUrl } = require('./security');
+
+let transporter = null;
+function mailer() {
+  if (!config.smtp.host) return null;
+  if (!transporter) {
+    const nodemailer = require('nodemailer');
+    transporter = nodemailer.createTransport({
+      host: config.smtp.host,
+      port: config.smtp.port,
+      secure: config.smtp.port === 465,
+      requireTLS: config.smtp.port !== 465,
+      auth: config.smtp.user ? { user: config.smtp.user, pass: config.smtp.pass } : undefined,
+    });
+  }
+  return transporter;
+}
+
+const URGENCY_LABEL = { low: '🟢 Aşağı', normal: '🟡 Normal', high: '🔴 Yüksək' };
+const CATEGORY_LABEL = {
+  problem: 'Problem / texniki xəta',
+  complaint: 'Şikayət',
+  sales_lead: 'Potensial müştəri / sifariş',
+  callback: 'Geri zəng / əlaqə tələbi',
+  question: 'Cavabsız sual',
+  other: 'Digər',
+};
+
+function formatText(site, ticket) {
+  return [
+    `🔔 Yeni bildiriş — ${site.name}`,
+    `Növ: ${CATEGORY_LABEL[ticket.category] || ticket.category}`,
+    `Təcililik: ${URGENCY_LABEL[ticket.urgency] || ticket.urgency}`,
+    ticket.customer_name ? `Ad: ${ticket.customer_name}` : null,
+    ticket.customer_contact ? `Əlaqə: ${ticket.customer_contact}` : null,
+    '',
+    ticket.summary,
+    '',
+    `Bilet #${ticket.id}`,
+  ].filter((l) => l !== null).join('\n');
+}
+
+async function withTimeout(promise, ms = 8000) {
+  let t;
+  return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })])
+    .finally(() => clearTimeout(t));
+}
+
+async function sendTelegram(chatId, text) {
+  if (!config.telegramBotToken || !chatId) return 'skipped';
+  if (!/^-?\d{1,20}$|^@[A-Za-z0-9_]{5,64}$/.test(String(chatId))) throw new Error('Telegram chat ID düzgün deyil');
+  const res = await withTimeout(fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendMessage`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+    redirect: 'error',
+  }));
+  if (!res.ok) throw new Error(`Telegram HTTP ${res.status}`);
+  return 'sent';
+}
+
+async function sendEmail(to, subject, text) {
+  const m = mailer();
+  if (!m || !to) return 'skipped';
+  await withTimeout(m.sendMail({ from: config.smtp.from, to, subject: subject.replace(/[\r\n]+/g, ' '), text }), 15000);
+  return 'sent';
+}
+
+async function sendWebhook(url, secret, payload) {
+  if (!url) return 'skipped';
+  await assertPublicHttpsUrl(url);
+  const body = JSON.stringify(payload);
+  const ts = Math.floor(Date.now() / 1000).toString();
+  const headers = { 'content-type': 'application/json', 'user-agent': 'SecureChatbot-Webhook/1.0', 'x-chatbot-timestamp': ts };
+  if (secret) {
+    headers['x-chatbot-signature'] = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + body).digest('hex');
+  }
+  const res = await withTimeout(fetch(url, { method: 'POST', headers, body, redirect: 'error' }));
+  if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
+  return 'sent';
+}
+
+// Fire all configured channels; never throws (failures are logged and returned).
+async function notifyOwner(site, ticket) {
+  const s = site.settings;
+  const text = formatText(site, ticket);
+  const results = {};
+  const jobs = [
+    ['telegram', () => sendTelegram(s.notifyTelegramChatId, text)],
+    ['email', () => sendEmail(s.notifyEmail, `[${site.name}] ${CATEGORY_LABEL[ticket.category] || 'Bildiriş'} (#${ticket.id})`, text)],
+    ['webhook', () => sendWebhook(s.webhookUrl, s.webhookSecret, {
+      event: 'ticket.created', site: { id: site.id, name: site.name }, ticket,
+    })],
+  ];
+  await Promise.all(jobs.map(async ([name, fn]) => {
+    try { results[name] = await fn(); } catch (e) {
+      results[name] = 'error';
+      console.error(`[notify] ${name} failed for site ${site.id}: ${e.message}`);
+    }
+  }));
+  return results;
+}
+
+module.exports = { notifyOwner, formatText, CATEGORY_LABEL };

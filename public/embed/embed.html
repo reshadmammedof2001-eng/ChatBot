@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="cb-config" content="__CONFIG__">
+  <title>Chat</title>
+  <link rel="stylesheet" href="/static/embed/embed.css">
+</head>
+<body>
+  <div class="chat" id="chat">
+    <header class="head">
+      <div class="avatar" aria-hidden="true">💬</div>
+      <div class="title"><strong id="botName">Köməkçi</strong><span class="status">onlayn</span></div>
+      <button type="button" class="close" id="closeBtn" aria-label="Bağla">✕</button>
+    </header>
+    <main class="messages" id="messages" aria-live="polite"></main>
+    <form class="composer" id="form" autocomplete="off">
+      <textarea id="input" rows="1" maxlength="2000" placeholder="Mesajınızı yazın…" aria-label="Mesaj"></textarea>
+      <button type="submit" id="send" aria-label="Göndər">➤</button>
+    </form>
+    <div class="foot">Süni intellekt cavabları səhv ola bilər. Həssas məlumat (kart, şifrə) paylaşmayın.</div>
+  </div>
+  <script src="/static/embed/embed.js"></script>
+</body>
+</html>
