@@ -2,26 +2,28 @@
 // Server-to-server REST API. Authenticated with the site's SECRET key (sk_...).
 // The secret key must NEVER be placed in browser code.
 const express = require('express');
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator, asyncRouter } = require('../ratelimit');
 const sites = require('../sites');
 const bot = require('../bot');
 const { sha256, randomToken, ipHash } = require('../security');
 
-const router = express.Router();
+const router = asyncRouter(express.Router());
 
 const limiter = rateLimit({
+  name: 'api-key',
   windowMs: 60_000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false,
   keyGenerator: (req) => (req.get('authorization') ? 'k:' + sha256(req.get('authorization')).slice(0, 32) : 'ip:' + ipKeyGenerator(req.ip)),
   message: { error: 'Rate limit exceeded' },
 });
 
-function requireSecretKey(req, res, next) {
+async function requireSecretKey(req, res, next) {
   // Explicitly refuse browser calls carrying the secret key: it would mean the key is exposed.
   if (req.get('origin')) return res.status(403).json({ error: 'Secret key must not be used from a browser. Use the widget instead.' });
   const auth = req.get('authorization') || '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (!/^sk_[A-Za-z0-9_-]{30,80}$/.test(key)) return res.status(401).json({ error: 'Invalid API key' });
-  const site = sites.bySecretHash(sha256(key));
+  let site;
+  try { site = await sites.bySecretHash(sha256(key)); } catch (e) { return next(e); }
   if (!site) return res.status(401).json({ error: 'Invalid API key' });
   req.site = site;
   next();
@@ -29,6 +31,7 @@ function requireSecretKey(req, res, next) {
 
 // Per-IP limit BEFORE auth so rotating fake keys cannot bypass limiting.
 const ipLimiter = rateLimit({
+  name: 'api-ip',
   windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false,
   keyGenerator: (req) => 'ip:' + ipKeyGenerator(req.ip), message: { error: 'Rate limit exceeded' },
 });
@@ -66,10 +69,10 @@ router.post('/chat', async (req, res) => {
 });
 
 /** GET /api/v1/conversations/:id/messages */
-router.get('/conversations/:id/messages', (req, res) => {
+router.get('/conversations/:id/messages', async (req, res, next) => {
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(req.params.id)) return res.status(400).json({ error: 'bad id' });
   const full = `a${req.site.id}:${req.params.id}`;
-  res.json({ messages: bot.history(full, 200) });
+  try { res.json({ messages: await bot.history(full, 200) }); } catch (e) { next(e); }
 });
 
 module.exports = router;

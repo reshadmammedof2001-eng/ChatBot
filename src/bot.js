@@ -9,6 +9,15 @@ const { notifyOwner } = require('./notify');
 const { cleanText, redactSecrets } = require('./security');
 const i18n = require('./i18n');
 
+// Run a promise after the response without it being cut off on serverless platforms.
+function background(promise) {
+  try {
+    const { waitUntil } = require('@vercel/functions');
+    if (process.env.VERCEL) { waitUntil(promise); return; }
+  } catch { /* not on Vercel */ }
+  promise.catch(() => {});
+}
+
 let client = null;
 function openai() {
   if (!client) {
@@ -114,29 +123,29 @@ function outputFilter(text, site, lang = 'en') {
 }
 
 // --- Conversation persistence ---
-function ensureConversation(id, site, channel, meta = {}) {
-  const d = db.get();
-  const row = d.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+async function ensureConversation(id, site, channel, meta = {}) {
+  const row = (await db.one('SELECT * FROM conversations WHERE id = ?', id));
   if (row) {
     if (row.site_id !== site.id) throw new ChatError('forbidden', i18n.t('not_found', meta?.lang), 404);
     return row;
   }
   const t = db.now();
-  d.prepare('INSERT INTO conversations (id, site_id, channel, origin, ip_hash, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(id, site.id, channel, meta.origin || null, meta.ipHash || null, t, t);
-  return d.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  (await db.run('INSERT INTO conversations (id, site_id, channel, origin, ip_hash, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING', id, site.id, channel, meta.origin || null, meta.ipHash || null, t, t));
+  const created = await db.one('SELECT * FROM conversations WHERE id = ?', id);
+  if (created.site_id !== site.id) throw new ChatError('forbidden', i18n.t('not_found', meta?.lang), 404);
+  return created;
 }
 
-function history(conversationId, limit = config.limits.maxHistoryMessages) {
-  return db.get().prepare(
-    'SELECT role, content FROM (SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC',
-  ).all(conversationId, limit);
+async function history(conversationId, limit = config.limits.maxHistoryMessages) {
+  return db.all(
+    'SELECT role, content FROM (SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) recent ORDER BY id ASC',
+    conversationId, limit,
+  );
 }
 
-function saveMessage(conversationId, role, content) {
-  const d = db.get();
-  d.prepare('INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)').run(conversationId, role, content, db.now());
-  d.prepare('UPDATE conversations SET message_count = message_count + 1, last_at = ? WHERE id = ?').run(db.now(), conversationId);
+async function saveMessage(conversationId, role, content) {
+  (await db.run('INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)', conversationId, role, content, db.now()));
+  (await db.run('UPDATE conversations SET message_count = message_count + 1, last_at = ? WHERE id = ?', db.now(), conversationId));
 }
 
 // --- Moderation (fail-open on API errors so the bot stays available) ---
@@ -151,13 +160,12 @@ async function isFlagged(text) {
 }
 
 // --- Tools ---
-function ticketAllowed(site, conversationId, ipHash) {
-  const d = db.get();
+async function ticketAllowed(site, conversationId, ipHash) {
   const hourAgo = db.now() - 3600;
-  const perConv = d.prepare('SELECT COUNT(*) AS n FROM tickets WHERE conversation_id = ?').get(conversationId).n;
-  const perHour = d.prepare('SELECT COUNT(*) AS n FROM tickets WHERE site_id = ? AND created_at > ?').get(site.id, hourAgo).n;
-  const perIp = ipHash ? d.prepare(`SELECT COUNT(*) AS n FROM tickets t JOIN conversations c ON c.id = t.conversation_id
-    WHERE t.site_id = ? AND c.ip_hash = ? AND t.created_at > ?`).get(site.id, ipHash, hourAgo).n : 0;
+  const perConv = (await db.one('SELECT COUNT(*) AS n FROM tickets WHERE conversation_id = ?', conversationId)).n;
+  const perHour = (await db.one('SELECT COUNT(*) AS n FROM tickets WHERE site_id = ? AND created_at > ?', site.id, hourAgo)).n;
+  const perIp = ipHash ? (await db.one(`SELECT COUNT(*) AS n FROM tickets t JOIN conversations c ON c.id = t.conversation_id
+    WHERE t.site_id = ? AND c.ip_hash = ? AND t.created_at > ?`, site.id, ipHash, hourAgo)).n : 0;
   return perConv < 3 && perHour < 30 && perIp < 3;
 }
 
@@ -172,7 +180,7 @@ async function runTool(name, rawArgs, ctx) {
   }
 
   if (name === 'notify_owner') {
-    if (!ticketAllowed(ctx.site, ctx.conversationId, ctx.ipHash)) {
+    if (!(await ticketAllowed(ctx.site, ctx.conversationId, ctx.ipHash))) {
       return { ok: false, message: i18n.t('ticket_exists', ctx.lang) };
     }
     const cats = ['problem', 'complaint', 'sales_lead', 'callback', 'question', 'other'];
@@ -183,11 +191,11 @@ async function runTool(name, rawArgs, ctx) {
       customer_name: cleanText(args.customer_name, 120) || null,
       customer_contact: cleanText(args.customer_contact, 200) || null,
     };
-    const info = db.get().prepare(`INSERT INTO tickets (site_id, conversation_id, category, urgency, summary, customer_name, customer_contact, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(ctx.site.id, ctx.conversationId, t.category, t.urgency, t.summary, t.customer_name, t.customer_contact, db.now());
-    const ticket = { id: Number(info.lastInsertRowid), conversation_id: ctx.conversationId, ...t };
-    // Do not block the chat reply on slow channels.
-    notifyOwner(ctx.site, ticket).catch(() => {});
+    const info = (await db.run(`INSERT INTO tickets (site_id, conversation_id, category, urgency, summary, customer_name, customer_contact, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, ctx.site.id, ctx.conversationId, t.category, t.urgency, t.summary, t.customer_name, t.customer_contact, db.now()));
+    const ticket = { id: Number(info.rows[0].id), conversation_id: ctx.conversationId, ...t };
+    // Do not block the chat reply on slow channels; on Vercel, waitUntil keeps the function alive until sent.
+    background(notifyOwner(ctx.site, ticket).catch(() => {}));
     ctx.ticketId = ticket.id;
     return { ok: true, ticket_id: ticket.id, message: 'Sahibə bildiriş göndərildi.' };
   }
@@ -203,29 +211,29 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
   const lang = i18n.resolveLanguage({ siteLanguage: site.settings.language, text, hint: langHint, acceptLanguage });
   if (!text) throw new ChatError('empty', i18n.t('empty', lang));
 
-  const conv = ensureConversation(conversationId, site, channel, { ...meta, lang });
+  const conv = await ensureConversation(conversationId, site, channel, { ...meta, lang });
   if (conv.message_count >= config.limits.maxMessagesPerConversation) {
     throw new ChatError('conversation_limit', i18n.t('conversation_limit', lang), 429);
   }
 
   // Reserve an estimated budget atomically BEFORE calling the model, so concurrent requests cannot overshoot.
   const RESERVE = Math.min(4000, site.daily_token_limit);
-  if (!sites.reserveTokens(site, RESERVE)) {
+  if (!(await sites.reserveTokens(site, RESERVE))) {
     throw new ChatError('quota', i18n.t('quota', lang), 429);
   }
   let reserved = RESERVE;
 
   if (site.settings.moderation && await isFlagged(text)) {
-    sites.settleTokens(site.id, reserved, 0); reserved = 0;
-    saveMessage(conv.id, 'user', text);
+    await sites.settleTokens(site.id, reserved, 0); reserved = 0;
+    await saveMessage(conv.id, 'user', text);
     const reply = i18n.t('flagged_input', lang);
-    saveMessage(conv.id, 'assistant', reply);
+    await saveMessage(conv.id, 'assistant', reply);
     return { reply, conversationId: conv.id, flagged: true, lang };
   }
 
 
   const index = knowledge.getIndex(site.id, site.updated_at, site.knowledge);
-  const prior = history(conv.id);
+  const prior = await history(conv.id);
   const lastUser = prior.filter((m) => m.role === 'user').slice(-1).map((m) => m.content).join(' ');
   const contextChunks = knowledge.search(index, text + ' ' + lastUser, 4);
 
@@ -234,7 +242,7 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
     ...prior.map((m) => ({ role: m.role, content: m.content })),
     { role: 'user', content: text },
   ];
-  saveMessage(conv.id, 'user', text);
+  await saveMessage(conv.id, 'user', text);
 
   const ctx = { site, conversationId: conv.id, index, ticketId: null, ipHash: meta?.ipHash || null, lang };
   let totalTokens = 0;
@@ -269,14 +277,14 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
     console.error(`[openai] site ${site.id}: ${e.status || ''} ${e.message}`);
     throw new ChatError('upstream', i18n.t('upstream', lang), 502);
   } finally {
-    sites.settleTokens(site.id, reserved, totalTokens);
+    await sites.settleTokens(site.id, reserved, totalTokens);
   }
 
   reply = outputFilter(reply, site, lang).trim() || i18n.t('empty_reply', lang);
   if (site.settings.moderation && await isFlagged(reply)) {
     reply = i18n.t('cannot_answer', lang);
   }
-  saveMessage(conv.id, 'assistant', reply);
+  await saveMessage(conv.id, 'assistant', reply);
   return { reply, conversationId: conv.id, ticketId: ctx.ticketId || undefined, lang };
 }
 

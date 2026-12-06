@@ -45,7 +45,7 @@
       body: body ? JSON.stringify(body) : undefined,
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
-        if (r.status === 401 && path !== '/login') { state.email = null; state.csrf = null; renderLogin(); }
+        if (r.status === 401 && path !== '/login' && path !== '/setup') { state.email = null; state.csrf = null; renderLogin(); }
         if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
         return data;
       });
@@ -72,6 +72,26 @@
       h('label', null, 'E-poçt'), email,
       h('label', null, 'Şifrə'), pass,
       h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'submit' }, 'Daxil ol')));
+    mount(card);
+  }
+
+  // ---------- First-run setup (only shown while no admin exists) ----------
+  function renderSetup() {
+    var token = h('input', { type: 'password', required: true, autocomplete: 'off' });
+    var email = h('input', { type: 'email', required: true, autocomplete: 'username' });
+    var pass = h('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: '12' });
+    var card = h('form', { class: 'card login', onsubmit: function (e) {
+      e.preventDefault();
+      api('POST', '/setup', { token: token.value, email: email.value, password: pass.value }).then(function (d) {
+        state.email = d.email; state.csrf = d.csrf; loadSites();
+      }).catch(function (err) { flash(card, err.message); });
+    } },
+      h('h2', null, '🛠 İlk quraşdırma'),
+      h('p', { class: 'hint' }, 'Hələ admin yoxdur. Serverdə təyin edilmiş SETUP_TOKEN kodunu daxil edib ilk admin hesabını yaradın.'),
+      h('label', null, 'Quraşdırma kodu (SETUP_TOKEN)'), token,
+      h('label', null, 'E-poçt'), email,
+      h('label', null, 'Şifrə (ən azı 12 simvol, hərf + rəqəm)'), pass,
+      h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'submit' }, 'Admin yarat')));
     mount(card);
   }
 
@@ -329,5 +349,7 @@
   }
 
   // ---------- boot ----------
-  api('GET', '/me').then(function (d) { state.email = d.email; state.csrf = d.csrf; loadSites(); }).catch(function () { renderLogin(); });
+  api('GET', '/me').then(function (d) { state.email = d.email; state.csrf = d.csrf; loadSites(); }).catch(function () {
+    api('GET', '/setup').then(function (d) { if (d.needsSetup) renderSetup(); else renderLogin(); }).catch(function () { renderLogin(); });
+  });
 })();

@@ -1,44 +1,38 @@
 'use strict';
+// Async database layer with two interchangeable backends:
+//   - PostgreSQL when DATABASE_URL (or POSTGRES_URL) is set  → production / Vercel (Neon)
+//   - SQLite (node:sqlite) otherwise                         → local development & tests
+// SQL is written once using "?" placeholders and portable syntax (RETURNING, ON CONFLICT).
+
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Silence the one-off "SQLite is experimental" warning; everything else passes through.
-const origEmit = process.emitWarning;
-process.emitWarning = function (warning, ...args) {
-  const msg = typeof warning === 'string' ? warning : warning?.message;
-  if (msg && msg.includes('SQLite is an experimental feature')) return;
-  return origEmit.call(process, warning, ...args);
-};
-const { DatabaseSync } = require('node:sqlite');
+let backend = null;
+let initPromise = null;
 
-let db;
+const now = () => Math.floor(Date.now() / 1000);
 
-function open(dbPath) {
-  if (db) return db;
-  if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
-  db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
-
+// ---------------- schema ----------------
+function schema(dialect) {
+  const pg = dialect === 'pg';
+  const ID = pg ? 'BIGSERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+  const BIG = pg ? 'BIGINT' : 'INTEGER';
+  return `
     CREATE TABLE IF NOT EXISTS admins (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${ID},
       email TEXT NOT NULL UNIQUE,
       pass_hash TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at ${BIG} NOT NULL
     );
-
     CREATE TABLE IF NOT EXISTS admin_sessions (
       id_hash TEXT PRIMARY KEY,
-      admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+      admin_id ${BIG} NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
       csrf TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
+      expires_at ${BIG} NOT NULL
     );
-
     CREATE TABLE IF NOT EXISTS sites (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+      id ${ID},
+      admin_id ${BIG} NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
       public_key TEXT NOT NULL UNIQUE,
       secret_key_hash TEXT,
@@ -46,36 +40,33 @@ function open(dbPath) {
       business_info TEXT NOT NULL DEFAULT '',
       knowledge TEXT NOT NULL DEFAULT '',
       settings TEXT NOT NULL DEFAULT '{}',
-      daily_token_limit INTEGER NOT NULL DEFAULT 200000,
+      daily_token_limit ${BIG} NOT NULL DEFAULT 200000,
       active INTEGER NOT NULL DEFAULT 1,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
+      created_at ${BIG} NOT NULL,
+      updated_at ${BIG} NOT NULL
     );
-
     CREATE TABLE IF NOT EXISTS conversations (
       id TEXT PRIMARY KEY,
-      site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
       channel TEXT NOT NULL,
       origin TEXT,
       ip_hash TEXT,
       message_count INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL,
-      last_at INTEGER NOT NULL
+      created_at ${BIG} NOT NULL,
+      last_at ${BIG} NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_conv_site ON conversations(site_id, last_at);
-
     CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${ID},
       conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
       role TEXT NOT NULL CHECK (role IN ('user','assistant')),
       content TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at ${BIG} NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
-
     CREATE TABLE IF NOT EXISTS tickets (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      id ${ID},
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
       conversation_id TEXT,
       category TEXT NOT NULL,
       urgency TEXT NOT NULL,
@@ -83,39 +74,134 @@ function open(dbPath) {
       customer_name TEXT,
       customer_contact TEXT,
       status TEXT NOT NULL DEFAULT 'open',
-      created_at INTEGER NOT NULL
+      created_at ${BIG} NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ticket_site ON tickets(site_id, created_at);
-
     CREATE TABLE IF NOT EXISTS usage (
-      site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
       day TEXT NOT NULL,
-      tokens INTEGER NOT NULL DEFAULT 0,
-      requests INTEGER NOT NULL DEFAULT 0,
+      tokens ${BIG} NOT NULL DEFAULT 0,
+      requests ${BIG} NOT NULL DEFAULT 0,
       PRIMARY KEY (site_id, day)
     );
-
     CREATE TABLE IF NOT EXISTS audit_log (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      admin_id INTEGER,
+      id ${ID},
+      admin_id ${BIG},
       action TEXT NOT NULL,
       detail TEXT,
       ip_hash TEXT,
-      created_at INTEGER NOT NULL
+      created_at ${BIG} NOT NULL
     );
-  `);
-  return db;
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      key TEXT PRIMARY KEY,
+      hits INTEGER NOT NULL,
+      reset_at ${BIG} NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_rate_reset ON rate_limits(reset_at);
+    CREATE TABLE IF NOT EXISTS login_failures (
+      key TEXT PRIMARY KEY,
+      n INTEGER NOT NULL,
+      first_at ${BIG} NOT NULL,
+      until_at ${BIG} NOT NULL
+    );
+  `;
 }
 
-function get() {
-  if (!db) throw new Error('DB not opened');
-  return db;
+// ---------------- SQLite backend ----------------
+function sqliteBackend(dbPath) {
+  const origEmit = process.emitWarning;
+  process.emitWarning = function (warning, ...args) {
+    const msg = typeof warning === 'string' ? warning : warning?.message;
+    if (msg && msg.includes('SQLite is an experimental feature')) return;
+    return origEmit.call(process, warning, ...args);
+  };
+  const { DatabaseSync } = require('node:sqlite');
+  if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  const d = new DatabaseSync(dbPath);
+  d.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  const cache = new Map();
+  const stmt = (sql) => {
+    let s = cache.get(sql);
+    if (!s) { s = d.prepare(sql); cache.set(sql, s); }
+    return s;
+  };
+  return {
+    dialect: 'sqlite',
+    async exec(sql) { d.exec(sql); },
+    async all(sql, params) { return stmt(sql).all(...params); },
+    async run(sql, params) {
+      if (/\bRETURNING\b/i.test(sql)) {
+        const rows = stmt(sql).all(...params);
+        return { changes: rows.length, rows };
+      }
+      const info = stmt(sql).run(...params);
+      return { changes: Number(info.changes), rows: [] };
+    },
+    async close() { d.close(); },
+  };
 }
 
-function close() {
-  if (db) { db.close(); db = undefined; }
+// ---------------- PostgreSQL backend ----------------
+function toPg(sql) {
+  let i = 0;
+  return sql.replace(/\?/g, () => '$' + (++i));
+}
+function pgBackend(url) {
+  const pg = require('pg');
+  pg.types.setTypeParser(20, (v) => Number(v)); // int8 → number (timestamps, counts)
+  pg.types.setTypeParser(1700, (v) => Number(v)); // numeric → number (SUM)
+  const local = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: Number(process.env.PG_POOL_MAX || 3),
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
+    ssl: local || /sslmode=disable/.test(url) ? false : { rejectUnauthorized: true },
+  });
+  pool.on('error', (e) => console.error('[pg] pool error:', e.message));
+  return {
+    dialect: 'pg',
+    async exec(sql) { await pool.query(sql); },
+    async all(sql, params) { return (await pool.query(toPg(sql), params)).rows; },
+    async run(sql, params) {
+      const r = await pool.query(toPg(sql), params);
+      return { changes: r.rowCount || 0, rows: r.rows || [] };
+    },
+    async close() { await pool.end(); },
+  };
 }
 
-const now = () => Math.floor(Date.now() / 1000);
+// ---------------- public API ----------------
+function databaseUrl() {
+  return process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+}
 
-module.exports = { open, get, close, now };
+async function init(sqlitePath) {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    const url = databaseUrl();
+    backend = url ? pgBackend(url) : sqliteBackend(sqlitePath);
+    await backend.exec(schema(backend.dialect));
+    return backend;
+  })().catch((e) => { initPromise = null; backend = null; throw e; });
+  return initPromise;
+}
+
+function b() {
+  if (!backend) throw new Error('DB not initialised');
+  return backend;
+}
+
+const all = (sql, ...params) => b().all(sql, params);
+const one = async (sql, ...params) => (await b().all(sql, params))[0];
+const run = (sql, ...params) => b().run(sql, params);
+const exec = (sql) => b().exec(sql);
+const dialect = () => b().dialect;
+
+async function close() {
+  if (backend) await backend.close();
+  backend = null;
+  initPromise = null;
+}
+
+module.exports = { init, all, one, run, exec, close, now, dialect };

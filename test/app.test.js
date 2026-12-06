@@ -19,6 +19,8 @@ process.env.OPENAI_API_KEY = 'sk-test-dummy';
 process.env.OPENAI_BASE_URL = `http://127.0.0.1:${MOCK_PORT}/v1`;
 process.env.WIDGET_RATE_PER_MIN = '1000';
 process.env.WIDGET_RATE_PER_MIN_CONVERSATION = '12';
+process.env.SETUP_TOKEN = 'setup-token-for-tests-0123456789';
+process.env.CRON_SECRET = 'cron-secret-for-tests-0123456789';
 
 const mock = require('./mock-openai');
 const db = require('../src/db');
@@ -32,13 +34,16 @@ const SITE_ORIGIN = 'https://shop.example.com';
 
 before(async () => {
   mockSrv = await mock.start(MOCK_PORT);
-  db.open(process.env.DATABASE_PATH);
-  const ins = db.get().prepare('INSERT INTO admins (email, pass_hash, created_at) VALUES (?, ?, ?)');
-  ins.run(ADMIN.email, hashPassword(ADMIN.password), db.now());
-  ins.run(ADMIN2.email, hashPassword(ADMIN2.password), db.now());
+  await db.init(process.env.DATABASE_PATH);
+  if (db.dialect() === 'pg') {
+    await db.exec('TRUNCATE admins, admin_sessions, sites, conversations, messages, tickets, usage, audit_log, rate_limits, login_failures RESTART IDENTITY CASCADE');
+  }
+  const ins = 'INSERT INTO admins (email, pass_hash, created_at) VALUES (?, ?, ?)';
+  await db.run(ins, ADMIN.email, hashPassword(ADMIN.password), db.now());
+  await db.run(ins, ADMIN2.email, hashPassword(ADMIN2.password), db.now());
   await new Promise((r) => { server = createApp().listen(APP_PORT, '127.0.0.1', r); });
 });
-after(() => { server.close(); mockSrv.server.close(); db.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+after(async () => { server.close(); mockSrv.server.close(); await db.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 async function req(method, p, { headers = {}, body, cookie } = {}) {
   const h = { ...headers };
@@ -98,7 +103,7 @@ test('admin: create site, secret returned once and stored hashed', async () => {
   assert.equal(r.json.site.secret_key_hash, undefined);
   ctx.site = r.json.site;
   ctx.secret = r.json.secret_key;
-  const row = db.get().prepare('SELECT secret_key_hash FROM sites WHERE id = ?').get(ctx.site.id);
+  const row = await db.one('SELECT secret_key_hash FROM sites WHERE id = ?', ctx.site.id);
   assert.notEqual(row.secret_key_hash, ctx.secret);
   assert.equal(row.secret_key_hash.length, 64);
 });
@@ -242,7 +247,7 @@ test('secret rotation invalidates the old key', async () => {
 
 test('daily token quota is enforced', async () => {
   await req('PUT', `/admin/api/sites/${ctx.site.id}`, { headers: adminHeaders(ctx.s1), cookie: ctx.s1.cookie, body: { daily_token_limit: 1000 } });
-  db.get().prepare('UPDATE usage SET tokens = 5000 WHERE site_id = ?').run(ctx.site.id);
+  await db.run('UPDATE usage SET tokens = 5000 WHERE site_id = ?', ctx.site.id);
   const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Salam' } });
   assert.equal(r.status, 429);
 });
@@ -321,20 +326,21 @@ test('[audit #11] malformed cookie returns 401, not 500', async () => {
   assert.equal(r.status, 401);
 });
 
-test('[audit #5] token reservation cannot overshoot the daily limit under concurrency', () => {
+test('[audit #5] token reservation cannot overshoot the daily limit under concurrency', async () => {
   const sitesMod = require('../src/sites');
   const fake = { id: ctx.site.id, daily_token_limit: 10_000 };
-  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(fake.id);
+  await db.run('DELETE FROM usage WHERE site_id = ?', fake.id);
   let ok = 0;
-  for (let i = 0; i < 10; i++) if (sitesMod.reserveTokens(fake, 4000)) ok++;
+  const results = await Promise.all(Array.from({ length: 10 }, () => sitesMod.reserveTokens(fake, 4000)));
+  for (const r of results) if (r) ok++;
   assert.equal(ok, 2);
 });
 
 test('strict mode: bot is restricted to site info even if a legacy setting asks for general help', async () => {
-  const row = db.get().prepare('SELECT settings FROM sites WHERE id = ?').get(ctx.site.id);
+  const row = await db.one('SELECT settings FROM sites WHERE id = ?', ctx.site.id);
   const legacy = { ...JSON.parse(row.settings), allowGeneralHelp: true };
-  db.get().prepare('UPDATE sites SET settings = ?, daily_token_limit = 200000 WHERE id = ?').run(JSON.stringify(legacy), ctx.site.id);
-  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(ctx.site.id);
+  await db.run('UPDATE sites SET settings = ?, daily_token_limit = 200000 WHERE id = ?', JSON.stringify(legacy), ctx.site.id);
+  await db.run('DELETE FROM usage WHERE site_id = ?', ctx.site.id);
   const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Mənə Python kodu yaz' } });
   assert.equal(r.status, 200, r.text);
   const sys = mockSrv.calls.filter((c) => c.url.endsWith('/chat/completions')).at(-1).body.messages[0].content;
@@ -376,7 +382,7 @@ async function freshToken() {
 }
 
 test('i18n: system prompt asks for the user language and localises the refusal example', async () => {
-  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(ctx.site.id);
+  await db.run('DELETE FROM usage WHERE site_id = ?', ctx.site.id);
   await freshToken();
   const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Hallo, wie viel kostet das bitte?', lang: 'az' } });
   assert.equal(r.status, 200, r.text);
@@ -387,12 +393,12 @@ test('i18n: system prompt asks for the user language and localises the refusal e
 });
 
 test('i18n: errors are localised (quota message in Turkish)', async () => {
-  db.get().prepare('UPDATE usage SET tokens = 999999999 WHERE site_id = ?').run(ctx.site.id);
+  await db.run('UPDATE usage SET tokens = 999999999 WHERE site_id = ?', ctx.site.id);
   const r = await req('POST', '/api/widget/chat', { headers: widgetHeaders(), body: { message: 'Merhaba, fiyatı nedir?' } });
   assert.equal(r.status, 429);
   assert.equal(r.json.code, 'quota');
   assert.match(r.json.error, /Günlük limit doldu/);
-  db.get().prepare('DELETE FROM usage WHERE site_id = ?').run(ctx.site.id);
+  await db.run('DELETE FROM usage WHERE site_id = ?', ctx.site.id);
 });
 
 test('i18n: fixed site language, per-language welcome messages, API language hint', async () => {
@@ -429,4 +435,27 @@ test('per-conversation rate limit returns code "rate"', async () => {
   }
   assert.equal(last.status, 429);
   assert.equal(last.json.code, 'rate');
+});
+
+test('setup endpoint is closed once an admin exists; cron purge requires CRON_SECRET', async () => {
+  const s = await req('GET', '/admin/api/setup');
+  assert.equal(s.status, 200);
+  assert.equal(s.json.needsSetup, false);
+  const p = await req('POST', '/admin/api/setup', { headers: { origin: BASE }, body: { token: 'x'.repeat(30), email: 'evil@example.com', password: 'EvilPassword123' } });
+  assert.equal(p.status, 404, p.text);
+  const c1 = await req('GET', '/api/cron/purge');
+  assert.equal(c1.status, 404);
+  const c2 = await req('GET', '/api/cron/purge', { headers: { authorization: 'Bearer wrong' } });
+  assert.equal(c2.status, 404);
+  const c3 = await req('GET', '/api/cron/purge', { headers: { authorization: 'Bearer ' + process.env.CRON_SECRET } });
+  assert.equal(c3.status, 200, c3.text);
+  assert.equal(c3.json.ok, true);
+});
+
+test('rate limits and login failures are stored hashed in the database', async () => {
+  const rl = await db.all('SELECT key FROM rate_limits');
+  assert.ok(rl.length > 0);
+  for (const r of rl) assert.ok(!r.key.includes('127.0.0.1'), r.key);
+  const lf = await db.all('SELECT key FROM login_failures');
+  for (const r of lf) assert.ok(!r.key.includes('@') && !r.key.includes('127.0.0.1'), r.key);
 });

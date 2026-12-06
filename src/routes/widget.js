@@ -2,14 +2,14 @@
 const express = require('express');
 const fs = require('node:fs');
 const path = require('node:path');
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator, asyncRouter } = require('../ratelimit');
 const { config } = require('../config');
 const sites = require('../sites');
 const bot = require('../bot');
 const { signToken, verifyToken, originAllowed, normalizeOrigin, randomToken, ipHash } = require('../security');
 
-const router = express.Router();
-const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
+const router = asyncRouter(express.Router());
+const PUBLIC_DIR = path.join(__dirname, '..', '..', 'web');
 const EMBED_TEMPLATE = fs.readFileSync(path.join(PUBLIC_DIR, 'embed', 'embed.html'), 'utf8');
 
 function escapeHtmlAttr(s) {
@@ -29,6 +29,7 @@ router.get('/widget.js', (req, res) => {
 
 // Token minting is cheap to script, so limit it per IP and per IP+site.
 const embedLimiter = rateLimit({
+  name: 'w-embed',
   windowMs: 10 * 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ip) + '|' + String(req.params.pk).slice(0, 80),
   message: 'Too many requests',
@@ -37,8 +38,9 @@ const embedLimiter = rateLimit({
 // The chat UI, loaded inside an iframe on the customer's site.
 // Browser-enforced protection: CSP frame-ancestors = the site's allowed origins.
 // The loader sets referrerpolicy="strict-origin" on the iframe, so real browsers always send the parent origin.
-router.get('/embed/:pk', embedLimiter, (req, res) => {
-  const site = sites.byPublicKey(req.params.pk);
+router.get('/embed/:pk', embedLimiter, async (req, res, next) => {
+  try {
+  const site = await sites.byPublicKey(req.params.pk);
   if (!site) return res.status(404).type('text').send('Not found');
   if (!site.allowed_origins.length) {
     return res.status(403).type('text').send('Bu sayt üçün icazəli domen təyin edilməyib (admin paneldə "İcazəli domenlər").');
@@ -80,32 +82,37 @@ router.get('/embed/:pk', embedLimiter, (req, res) => {
   res.removeHeader('X-Frame-Options');
   const attr = escapeHtmlAttr(JSON.stringify(cfg));
   res.type('html').send(EMBED_TEMPLATE.replace('__CONFIG__', () => attr));
+  } catch (e) { next(e); }
 });
 
 // ---- Widget JSON API (called only from our own iframe => same origin) ----
 const ipLimiter = rateLimit({
+  name: 'w-ip',
   windowMs: 60_000, limit: config.limits.widgetPerMinutePerIp, keyGenerator: (req) => ipKeyGenerator(req.ip), standardHeaders: 'draft-7', legacyHeaders: false,
   message: { error: 'Too many requests', code: 'rate' },
 });
 const convLimiter = rateLimit({
+  name: 'w-conv',
   windowMs: 60_000, limit: config.limits.widgetPerMinutePerConversation, standardHeaders: 'draft-7', legacyHeaders: false,
   keyGenerator: (req) => 'c:' + (req.widget?.c || 'none'),
   message: { error: 'Too many requests', code: 'rate' },
 });
 
-function requireWidget(req, res, next) {
+async function requireWidget(req, res, next) {
+  try {
   const origin = req.get('origin');
   if (origin !== config.publicOrigin) return res.status(403).json({ error: 'Forbidden', code: 'forbidden' });
   const auth = req.get('authorization') || '';
   const payload = verifyToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
   if (!payload) return res.status(401).json({ error: 'Session expired', code: 'token' });
-  const site = sites.byPublicKey(req.get('x-site-key'));
+  const site = await sites.byPublicKey(req.get('x-site-key'));
   if (!site || site.id !== payload.s) return res.status(401).json({ error: 'Invalid session', code: 'token' });
   if (!payload.o || !originAllowed(payload.o, site.allowed_origins)) {
     return res.status(403).json({ error: 'This domain is no longer allowed', code: 'forbidden' });
   }
   req.widget = payload;
   req.site = site;
+  } catch (e) { return next(e); }
   next();
 }
 
@@ -126,8 +133,8 @@ router.post('/api/widget/chat', ipLimiter, requireWidget, convLimiter, async (re
   }
 });
 
-router.post('/api/widget/history', ipLimiter, requireWidget, (req, res) => {
-  res.json({ messages: bot.history(req.widget.c, 50) });
+router.post('/api/widget/history', ipLimiter, requireWidget, async (req, res, next) => {
+  try { res.json({ messages: await bot.history(req.widget.c, 50) }); } catch (e) { next(e); }
 });
 
 module.exports = router;

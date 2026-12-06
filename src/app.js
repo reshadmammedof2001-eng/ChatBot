@@ -3,6 +3,8 @@ const express = require('express');
 const helmet = require('helmet');
 const path = require('node:path');
 const { config } = require('./config');
+const { safeEqual } = require('./security');
+const { purge } = require('./maintenance');
 
 function createApp() {
   const app = express();
@@ -41,14 +43,21 @@ function createApp() {
 
   app.get('/healthz', (req, res) => res.json({ ok: true }));
 
+  // Retention job, called daily by Vercel Cron with "Authorization: Bearer <CRON_SECRET>".
+  app.get('/api/cron/purge', (req, res, next) => {
+    const auth = req.get('authorization') || '';
+    if (!config.cronSecret || !safeEqual(auth, 'Bearer ' + config.cronSecret)) return res.status(404).json({ error: 'Not found' });
+    purge().then((r) => res.json({ ok: true, ...r })).catch(next);
+  });
+
   app.use('/api/widget', express.json({ limit: '16kb', strict: true }));
   app.use('/', require('./routes/widget'));
   app.use('/api/v1', express.json({ limit: '32kb', strict: true }), require('./routes/api'));
   app.use('/admin/api', express.json({ limit: '1mb', strict: true }), require('./routes/admin'));
 
   const staticOpts = { index: 'index.html', dotfiles: 'deny', maxAge: config.isProd ? '1h' : 0 };
-  app.use('/admin', express.static(path.join(__dirname, '..', 'public', 'admin'), staticOpts));
-  app.use('/static/embed', express.static(path.join(__dirname, '..', 'public', 'embed'), { ...staticOpts, index: false }));
+  app.use('/admin', express.static(path.join(__dirname, '..', 'web', 'admin'), staticOpts));
+  app.use('/static/embed', express.static(path.join(__dirname, '..', 'web', 'embed'), { ...staticOpts, index: false }));
   app.get('/', (req, res) => res.redirect('/admin/'));
 
   app.use((req, res) => res.status(404).json({ error: 'Not found' }));

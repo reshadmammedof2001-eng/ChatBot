@@ -24,15 +24,15 @@ function askHidden(question) {
   const probs = passwordProblems(password);
   if (probs.length) { console.error(probs.join('\n')); process.exit(1); }
 
-  db.open(config.databasePath);
-  const existing = db.get().prepare('SELECT id FROM admins WHERE email = ?').get(email);
+  await db.init(config.databasePath);
+  const existing = (await db.one('SELECT id FROM admins WHERE email = ?', email));
   if (existing) {
-    db.get().prepare('UPDATE admins SET pass_hash = ? WHERE id = ?').run(hashPassword(password), existing.id);
-    db.get().prepare('DELETE FROM admin_sessions WHERE admin_id = ?').run(existing.id);
+    (await db.run('UPDATE admins SET pass_hash = ? WHERE id = ?', hashPassword(password), existing.id));
+    (await db.run('DELETE FROM admin_sessions WHERE admin_id = ?', existing.id));
     console.log(`✔ ${email} üçün şifrə yeniləndi.`);
   } else {
-    db.get().prepare('INSERT INTO admins (email, pass_hash, created_at) VALUES (?, ?, ?)').run(email, hashPassword(password), db.now());
+    (await db.run('INSERT INTO admins (email, pass_hash, created_at) VALUES (?, ?, ?)', email, hashPassword(password), db.now()));
     console.log(`✔ Admin yaradıldı: ${email}`);
   }
-  db.close();
+  await db.close();
 })();

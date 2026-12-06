@@ -29,10 +29,19 @@ function int(name, def) {
 const config = {
   isProd,
   port: int('PORT', 3000),
-  publicUrl: (env.PUBLIC_URL || `http://localhost:${int('PORT', 3000)}`).replace(/\/+$/, ''),
+  isVercel: !!env.VERCEL,
+  publicUrl: (env.PUBLIC_URL
+    || (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : '')
+    || `http://localhost:${int('PORT', 3000)}`).replace(/\/+$/, ''),
   sessionSecret: env.SESSION_SECRET || '',
   databasePath: env.DATABASE_PATH || './data/chatbot.db',
-  trustProxy: int('TRUST_PROXY', 0),
+  // Vercel's edge is exactly one trusted hop that sets X-Forwarded-For to the client IP.
+  trustProxy: int('TRUST_PROXY', env.VERCEL ? 1 : 0),
+  // One-time token that allows creating the FIRST admin from the browser (/admin → "İlk quraşdırma").
+  // Ignored as soon as any admin exists.
+  setupToken: env.SETUP_TOKEN || '',
+  // Vercel Cron sends "Authorization: Bearer <CRON_SECRET>" to the retention endpoint.
+  cronSecret: env.CRON_SECRET || '',
 
   openai: {
     apiKey: env.OPENAI_API_KEY || '',
@@ -77,6 +86,9 @@ function validateConfig() {
   }
   if (isProd && !config.publicUrl.startsWith('https://')) {
     problems.push('Productionda PUBLIC_URL https:// ilə başlamalıdır.');
+  }
+  if (config.setupToken && config.setupToken.length < 20) {
+    problems.push('SETUP_TOKEN ən azı 20 simvol olmalıdır.');
   }
   if (!config.openai.apiKey) {
     problems.push('OPENAI_API_KEY təyin edilməyib.');

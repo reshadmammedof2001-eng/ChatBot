@@ -30,17 +30,17 @@ function parseSite(row) {
   };
 }
 
-function byPublicKey(pk) {
+async function byPublicKey(pk) {
   if (typeof pk !== 'string' || !/^pk_[A-Za-z0-9_-]{10,64}$/.test(pk)) return null;
-  return parseSite(db.get().prepare('SELECT * FROM sites WHERE public_key = ? AND active = 1').get(pk));
+  return parseSite((await db.one('SELECT * FROM sites WHERE public_key = ? AND active = 1', pk)));
 }
 
-function bySecretHash(hash) {
-  return parseSite(db.get().prepare('SELECT * FROM sites WHERE secret_key_hash = ? AND active = 1').get(hash));
+async function bySecretHash(hash) {
+  return parseSite((await db.one('SELECT * FROM sites WHERE secret_key_hash = ? AND active = 1', hash)));
 }
 
-function byId(id, adminId) {
-  return parseSite(db.get().prepare('SELECT * FROM sites WHERE id = ? AND admin_id = ?').get(id, adminId));
+async function byId(id, adminId) {
+  return parseSite((await db.one('SELECT * FROM sites WHERE id = ? AND admin_id = ?', id, adminId)));
 }
 
 // Public, non-sensitive fields for the widget.
@@ -68,34 +68,25 @@ function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function usageToday(siteId) {
-  const r = db.get().prepare('SELECT tokens, requests FROM usage WHERE site_id = ? AND day = ?').get(siteId, today());
+async function usageToday(siteId) {
+  const r = (await db.one('SELECT tokens, requests FROM usage WHERE site_id = ? AND day = ?', siteId, today()));
   return r || { tokens: 0, requests: 0 };
 }
 
-// Atomic (synchronous SQLite) reservation against the per-site and optional global daily cap.
-function reserveTokens(site, amount) {
-  const d = db.get();
+// Atomic reservation against the per-site daily cap (single UPDATE = row-level atomic in both SQLite and Postgres)
+// and the optional platform-wide cap.
+async function reserveTokens(site, amount) {
   const day = today();
-  d.prepare('INSERT OR IGNORE INTO usage (site_id, day, tokens, requests) VALUES (?, ?, 0, 0)').run(site.id, day);
-  const globalCap = config.globalDailyTokenLimit;
-  if (globalCap > 0) {
-    const total = d.prepare('SELECT COALESCE(SUM(tokens), 0) AS t FROM usage WHERE day = ?').get(day).t;
-    if (total + amount > globalCap) return false;
-  }
-  const r = d.prepare('UPDATE usage SET tokens = tokens + ?, requests = requests + 1 WHERE site_id = ? AND day = ? AND tokens + ? <= ?')
-    .run(amount, site.id, day, amount, site.daily_token_limit);
+  await db.run('INSERT INTO usage (site_id, day, tokens, requests) VALUES (?, ?, 0, 0) ON CONFLICT (site_id, day) DO NOTHING', site.id, day);
+  const cap = config.globalDailyTokenLimit;
+  const r = await db.run(`UPDATE usage SET tokens = tokens + ?, requests = requests + 1
+    WHERE site_id = ? AND day = ? AND tokens + ? <= ?
+      AND (? = 0 OR (SELECT COALESCE(SUM(u2.tokens), 0) FROM usage u2 WHERE u2.day = ?) + ? <= ?)`,
+  amount, site.id, day, amount, site.daily_token_limit, cap, day, amount, cap);
   return r.changes === 1;
 }
-function settleTokens(siteId, reserved, actual) {
-  db.get().prepare('UPDATE usage SET tokens = MAX(0, tokens + ?) WHERE site_id = ? AND day = ?')
-    .run((actual | 0) - (reserved | 0), siteId, today());
+async function settleTokens(siteId, reserved, actual) {
+  (await db.run('UPDATE usage SET tokens = CASE WHEN tokens + ? < 0 THEN 0 ELSE tokens + ? END WHERE site_id = ? AND day = ?', (actual | 0) - (reserved | 0), (actual | 0) - (reserved | 0), siteId, today()));
 }
 
-function addUsage(siteId, tokens) {
-  db.get().prepare(`INSERT INTO usage (site_id, day, tokens, requests) VALUES (?, ?, ?, 1)
-    ON CONFLICT(site_id, day) DO UPDATE SET tokens = tokens + excluded.tokens, requests = requests + 1`)
-    .run(siteId, today(), Math.max(0, tokens | 0));
-}
-
-module.exports = { DEFAULT_SETTINGS, COLOR_RE, parseSite, byPublicKey, bySecretHash, byId, publicConfig, adminView, usageToday, addUsage, reserveTokens, settleTokens };
+module.exports = { DEFAULT_SETTINGS, COLOR_RE, parseSite, byPublicKey, bySecretHash, byId, publicConfig, adminView, usageToday, reserveTokens, settleTokens };
