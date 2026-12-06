@@ -1,0 +1,79 @@
+openapi: 3.0.3
+info:
+  title: ChatBot public surface (hand-derived from src/routes)
+  version: "1.0"
+paths:
+  /healthz:
+    get: { responses: { "200": { description: ok } } }
+  /widget.js:
+    get: { responses: { "200": { description: widget loader } } }
+  /embed/{pk}:
+    get:
+      parameters: [{ name: pk, in: path, required: true, schema: { type: string, example: pk_test } }]
+      responses: { "200": { description: embed page }, "404": { description: unknown key } }
+  /api/widget/chat:
+    post:
+      parameters:
+        - { name: X-Site-Key, in: header, required: true, schema: { type: string, example: pk_test } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message: { type: string, example: Salam }
+                lang: { type: string, example: az }
+      responses: { "200": { description: reply }, "401": { description: no widget token } }
+  /api/widget/history:
+    post:
+      parameters:
+        - { name: X-Site-Key, in: header, required: true, schema: { type: string, example: pk_test } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses: { "200": { description: history }, "401": { description: unauthorized } }
+  /api/v1/chat:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message: { type: string, example: Hello }
+                conversation_id: { type: string, example: abcdefgh12345678 }
+                language: { type: string, example: en }
+      responses: { "200": { description: reply }, "401": { description: missing secret key } }
+  /api/v1/conversations/{id}/messages:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: messages }, "401": { description: unauthorized } }
+  /admin/api/setup:
+    get: { responses: { "200": { description: setup status } } }
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token: { type: string, example: invalid-token-for-scan }
+                email: { type: string, example: scanner@example.com }
+                password: { type: string, example: not-a-real-password-123 }
+      responses: { "403": { description: bad token } }
+  /admin/api/login:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, example: scanner@example.com }
+                password: { type: string, example: wrong-password }
+      responses: { "401": { description: invalid } }
+  /admin/api/me:
+    get: { responses: { "401": { description: unauthenticated } } }
+  /admin/api/sites:
+    get: { responses: { "401": { description: unauthenticated } } }

@@ -1,0 +1,25 @@
+# HawkScan config. Unauthenticated scan of the public surface (no admin account is
+# provisioned for scanning on production). Override target with APP_HOST.
+app:
+  applicationId: ${APP_ID:5fc41cf8-b7af-4324-83f0-f23a2e9eb751}
+  env: ${APP_ENV:Production}
+  host: ${APP_HOST:https://secure-chatbot-virid.vercel.app}
+  openApiConf:
+    filePath: .stackhawk/openapi.yaml
+  excludePaths:
+    - "/api/cron/.*"
+hawk:
+  # Optional egress proxy (e.g. sandboxed CI). Empty by default.
+  outboundProxy:
+    host: ${HAWK_PROXY_HOST:}
+    rootCACertPath: ${HAWK_PROXY_CA:}
+  spider:
+    base: true
+    maxDurationMinutes: 3
+tags:
+  - name: _STACKHAWK_AGENT
+    value: ${HAWK_AGENT:none}
+  - name: _STACKHAWK_GIT_COMMIT_SHA
+    value: ${COMMIT_SHA:none}
+  - name: _STACKHAWK_GIT_BRANCH
+    value: ${BRANCH_NAME:none}
