@@ -295,6 +295,9 @@ async function doHandoff(args, ctx) {
   if (errors.length) {
     return { ok: false, missing: errors, message: 'Ötürmə üçün ad, e-poçt və ya telefon, və istifadəçinin açıq razılığı lazımdır. Çatışmayanı soruş.' };
   }
+  if (!handoff.saysYes(ctx.text)) {
+    return { ok: false, missing: ['consent'], message: 'İstifadəçi hələ açıq razılıq verməyib. İndi YALNIZ razılıq sualını ver (məs. "Adınızı, əlaqə məlumatınızı və bu yazışmanı operatorumuza ötürməyimə razısınızmı?") və cavabını gözlə. Alət çağırma.' };
+  }
   if (ctx.test) { ctx.handoffDone = true; return { ok: true, test: true, message: '(Test rejimi) Operatora real göndəriş edilmədi.' }; }
   const id = handoff.handoffId(ctx.conversationId);
   const done = await db.one("SELECT status FROM handoffs WHERE conversation_id = ? AND status IN ('sent', 'pending')", ctx.conversationId);

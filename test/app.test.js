@@ -874,6 +874,11 @@ test('bot hands the conversation over with consent: payload, localized confirmat
     const cid = 'w' + site.id + ':handoff-test-1';
     const no = await bot.chat({ site, conversationId: cid, message: 'HANDOFF_NOCONSENT bitte', channel: 'widget', meta: {}, langHint: 'de' });
     assert.equal(calls.length, 0);
+    // model claims consent, but the visitor only sent contact data → not sent
+    const implied = await bot.chat({ site, conversationId: cid, message: 'HANDOFF Anna Müller, anna@example.com', channel: 'widget', meta: {}, langHint: 'de' });
+    assert.equal(calls.length, 0);
+    assert.notEqual(implied.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
+    for (const [t, want] of [['Ja, ich bin einverstanden.', true], ['Evet', true], ['bəli', true], ['да', true], ['Nein, danke', false], ['anna@example.com', false], ['Ja? Nein!', false]]) assert.equal(handoff.saysYes(t), want, t);
     assert.notEqual(no.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
     const r = await bot.chat({ site, conversationId: cid, message: 'HANDOFF ja, ich bin einverstanden', channel: 'widget', meta: { pageUrl: 'https://v2.example.com/de/touren' }, langHint: 'de' });
     assert.equal(r.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
@@ -884,10 +889,10 @@ test('bot hands the conversation over with consent: payload, localized confirmat
     assert.deepEqual([p.name, p.email, p.phone, p.locale, p.consent, p.pageUrl], ['Anna Müller', 'anna@example.com', '+49 151 2345678', 'de', true, 'https://v2.example.com/de/touren']);
     assert.ok(p.transcript.some((m) => m.role === 'user' && /HANDOFF/.test(m.text)));
     assert.equal((await db.one('SELECT status FROM handoffs WHERE conversation_id = ?', cid)).status, 'sent');
-    const again = await bot.chat({ site, conversationId: cid, message: 'HANDOFF nochmal', channel: 'widget', meta: {}, langHint: 'tr' });
+    const again = await bot.chat({ site, conversationId: cid, message: 'HANDOFF evet, tamam', channel: 'widget', meta: {}, langHint: 'tr' });
     assert.equal(calls.length, 1); // same conversation → not sent twice
     assert.equal(again.reply, 'Operatörümüz en kısa sürede sizinle iletişime geçecek.');
-    const en = await bot.chat({ site, conversationId: 'w' + site.id + ':handoff-test-2', message: 'HANDOFF please', channel: 'widget', meta: {}, langHint: 'en' });
+    const en = await bot.chat({ site, conversationId: 'w' + site.id + ':handoff-test-2', message: 'HANDOFF yes please', channel: 'widget', meta: {}, langHint: 'en' });
     assert.equal(en.reply, 'Our operator will contact you shortly.');
     assert.equal(calls[1].payload.locale, 'en');
   } finally { handoff.send = orig; delete process.env.CHATBOT_WEBHOOK_SECRET; }

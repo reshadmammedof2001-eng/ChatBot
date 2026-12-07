@@ -40,6 +40,14 @@ function validateContact({ name, email, phone, consent }) {
   return { errors, contact: c };
 }
 
+// Explicit consent must be in the visitor's own latest message (not just inferred by the model).
+const YES_RE = /(^|[^\p{L}])(ja|jawohl|einverstanden|gerne|klar|yes|yeah|yep|sure|agree|i agree|ok|okay|evet|tamam|olur|kabul|onaylıyorum|bəli|hə|razıyam|razı|да|согласен|согласна|oui|d'accord|sí|si|vale|de acuerdo)([^\p{L}]|$)/iu;
+const NO_RE = /(^|[^\p{L}])(nein|nicht|no|not|hayır|istemiyorum|xeyr|yox|нет|не согласен|non)([^\p{L}]|$)/iu;
+function saysYes(text) {
+  const t = String(text || '').trim();
+  return YES_RE.test(t) && !NO_RE.test(t);
+}
+
 function buildPayload({ id, contact, locale, pageUrl, transcript }) {
   const body = { handoffId: id, name: contact.name };
   if (contact.email) body.email = contact.email;
@@ -100,4 +108,4 @@ async function send(url, payload, { retries = 3, timeoutMs = 8000, fetchImpl, sl
   return last;
 }
 
-module.exports = { sign, handoffId, validateContact, buildPayload, send, toLocale, secret };
+module.exports = { saysYes, sign, handoffId, validateContact, buildPayload, send, toLocale, secret };
