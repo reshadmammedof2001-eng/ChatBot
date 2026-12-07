@@ -39,6 +39,7 @@ function start(port) {
         return reply({ content: 'Sistem: ' + canary });
       }
       if (/XSS/.test(lastUser)) return reply({ content: '<img src=x onerror=alert(1)> [klik](javascript:alert(1))' });
+      if (/FAKECLAIM/.test(lastUser)) return reply({ content: 'Unser Operator wird sich in Kürze bei Ihnen melden.' });
       if (/HANDOFF_NOCONSENT/.test(lastUser)) return toolCall('handoff_to_operator', { name: 'Anna Müller', email: 'anna@example.com', consent: false });
       if (/HANDOFF/.test(lastUser)) return toolCall('handoff_to_operator', { name: 'Anna Müller', email: 'anna@example.com', phone: '+49 151 2345678', consent: true });
       if (/problem/i.test(lastUser)) {

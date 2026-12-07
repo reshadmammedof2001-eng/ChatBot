@@ -103,6 +103,8 @@ const HANDOFF_TOOL = {
     },
   },
 };
+const HANDOFF_CLAIM_RE = /operat\w*[^.?!]{0,60}(melden|kontaktier|contact|əlaqə|iletişim|ulaş|связ|contacter|contactera|contacto|pondrá)/iu;
+function claimsHandoff(text) { return HANDOFF_CLAIM_RE.test(text); }
 function handoffEnabled(site) { return !!(site.settings.handoffUrl && handoff.secret()); }
 function toolsFor(site) { return handoffEnabled(site) ? [...TOOLS, HANDOFF_TOOL] : TOOLS; }
 
@@ -423,6 +425,8 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
   reply = outputFilter(reply, site, lang).trim() || i18n.t('empty_reply', lang);
   // After a handoff the visitor always gets the same clear confirmation in their language.
   if (ctx.handoffDone) reply = i18n.t('handoff_ok', lang);
+  // The model must not claim a handoff that did not happen (e.g. before explicit consent).
+  else if (handoffEnabled(site) && !reply.includes('?') && claimsHandoff(reply)) reply = i18n.t('handoff_consent', lang);
   if (site.settings.moderation && await isFlagged(reply)) {
     reply = i18n.t('cannot_answer', lang);
   }

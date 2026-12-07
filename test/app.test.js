@@ -878,6 +878,10 @@ test('bot hands the conversation over with consent: payload, localized confirmat
     const implied = await bot.chat({ site, conversationId: cid, message: 'HANDOFF Anna Müller, anna@example.com', channel: 'widget', meta: {}, langHint: 'de' });
     assert.equal(calls.length, 0);
     assert.notEqual(implied.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
+    // model claims the handoff happened without calling the tool → replaced by the consent question
+    const fake = await bot.chat({ site, conversationId: cid, message: 'FAKECLAIM Anna, anna@example.com', channel: 'widget', meta: {}, langHint: 'de' });
+    assert.equal(calls.length, 0);
+    assert.match(fake.reply, /einverstanden/);
     for (const [t, want] of [['Ja, ich bin einverstanden.', true], ['Evet', true], ['bəli', true], ['да', true], ['Nein, danke', false], ['anna@example.com', false], ['Ja? Nein!', false]]) assert.equal(handoff.saysYes(t), want, t);
     assert.notEqual(no.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
     const r = await bot.chat({ site, conversationId: cid, message: 'HANDOFF ja, ich bin einverstanden', channel: 'widget', meta: { pageUrl: 'https://v2.example.com/de/touren' }, langHint: 'de' });

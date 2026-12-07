@@ -77,6 +77,15 @@ const M = {
     fr: 'Notre opérateur vous contactera très prochainement.', es: 'Nuestro operador se pondrá en contacto con usted en breve.',
     ru: 'Наш оператор скоро свяжется с вами.',
   },
+  handoff_consent: {
+    az: 'Adınızı, əlaqə məlumatınızı və bu yazışmanı operatorumuza ötürməyimə razısınızmı? Zəhmət olmasa "bəli" və ya "xeyr" yazın.',
+    tr: 'Adınızı, iletişim bilgilerinizi ve bu yazışmayı operatörümüze iletmeme onay veriyor musunuz? Lütfen "evet" veya "hayır" yazın.',
+    en: 'Do you agree that I pass your name, contact details and this conversation to our operator? Please reply "yes" or "no".',
+    de: 'Sind Sie einverstanden, dass ich Ihren Namen, Ihre Kontaktdaten und diesen Chatverlauf an unseren Operator weiterleite? Bitte antworten Sie mit "Ja" oder "Nein".',
+    fr: 'Acceptez-vous que je transmette votre nom, vos coordonnées et cette conversation à notre opérateur ? Répondez « oui » ou « non ».',
+    es: '¿Acepta que pase su nombre, sus datos de contacto y esta conversación a nuestro operador? Responda «sí» o «no».',
+    ru: 'Вы согласны, чтобы я передал ваше имя, контакты и эту переписку нашему оператору? Ответьте «да» или «нет».',
+  },
   ticket_exists: {
     az: 'Bu söhbət üçün artıq bildiriş göndərilib. Sahib tezliklə əlaqə saxlayacaq.',
     tr: 'Bu sohbet için zaten bildirim gönderildi. Site sahibi yakında iletişime geçecek.',
