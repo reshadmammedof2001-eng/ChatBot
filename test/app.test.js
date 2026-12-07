@@ -812,3 +812,83 @@ test('public install guide: shareable page with snippet, platforms and no secret
   const js = await req('GET', '/static/install/install.js');
   assert.equal(js.status, 200);
 });
+
+// ---------- operator handoff (FDSHOLIDAY format) ----------
+const handoff = require('../src/handoff');
+
+test('handoff signature matches the documented test vector exactly', () => {
+  assert.equal(handoff.sign('test-secret', 1796570000, '{"handoffId":"abc12345","consent":true}'),
+    'v1=d1585b10485f7a2c639f94c57e64efe077851e51510c70e060a72c9779ccbb90');
+});
+
+test('handoff send: same handoffId + body on retries, fresh signature, 3 retries max, no retry on 4xx', async () => {
+  process.env.CHATBOT_WEBHOOK_SECRET = 'unit-secret';
+  const payload = handoff.buildPayload({ id: handoff.handoffId('w1:abc'), contact: { name: 'Anna', email: 'anna@example.com', phone: '' }, locale: 'de', pageUrl: 'https://x.example/de', transcript: [{ role: 'user', content: 'Hallo' }, { role: 'system', content: 'x' }] });
+  assert.deepEqual(Object.keys(payload), ['handoffId', 'name', 'email', 'locale', 'pageUrl', 'consent', 'transcript']);
+  assert.equal(payload.consent, true);
+  assert.deepEqual(payload.transcript, [{ role: 'user', text: 'Hallo' }]);
+  assert.equal(handoff.handoffId('w1:abc'), handoff.handoffId('w1:abc'));
+  assert.notEqual(handoff.handoffId('w1:abc'), handoff.handoffId('w1:abd'));
+
+  const seen = [];
+  const mk = (codes) => async (url, init) => {
+    const code = codes.shift();
+    seen.push(init);
+    if (code === 'net') throw new TypeError('fetch failed');
+    return { ok: code < 300, status: code, headers: new Map() };
+  };
+  let t = 1796570000_000;
+  const opts = (codes) => ({ fetchImpl: mk(codes), sleepImpl: async () => { t += 1000; }, now: () => t });
+
+  let r = await handoff.send('https://x.example/h', payload, opts([503, 'net', 429, 200]));
+  assert.deepEqual([r.ok, r.attempts], [true, 4]);
+  assert.ok(seen.every((i) => i.body === seen[0].body)); // identical bytes → same handoffId
+  for (const i of seen) {
+    assert.equal(i.headers['x-chatbot-signature'], handoff.sign('unit-secret', i.headers['x-chatbot-timestamp'], i.body));
+    assert.equal(i.headers.origin, undefined);
+  }
+  assert.notEqual(seen[0].headers['x-chatbot-timestamp'], seen[3].headers['x-chatbot-timestamp']);
+
+  seen.length = 0;
+  r = await handoff.send('https://x.example/h', payload, opts([500, 500, 500, 500, 200]));
+  assert.deepEqual([r.ok, r.attempts, seen.length], [false, 4, 4]); // 1 + 3 retries, then stop
+  for (const code of [400, 401, 403]) {
+    seen.length = 0;
+    r = await handoff.send('https://x.example/h', payload, opts([code, 200]));
+    assert.deepEqual([r.ok, r.status, seen.length], [false, code, 1]);
+  }
+  assert.deepEqual(handoff.validateContact({ name: 'A', email: 'bad', phone: '', consent: true }).errors, ['email_or_phone']);
+  assert.deepEqual(handoff.validateContact({ name: 'A', email: 'a@b.co', consent: false }).errors, ['consent']);
+});
+
+test('bot hands the conversation over with consent: payload, localized confirmation, idempotent', async () => {
+  process.env.CHATBOT_WEBHOOK_SECRET = 'unit-secret';
+  const bot = require('../src/bot');
+  const settings = { ...JSON.parse((await db.one('SELECT settings FROM sites WHERE id = ?', v2.site.id)).settings), handoffUrl: 'https://fds.example/api/v1/integrations/chatbot/handoff', workingHours: { enabled: false } };
+  await db.run('UPDATE sites SET settings = ?, updated_at = updated_at + 1 WHERE id = ?', JSON.stringify(settings), v2.site.id);
+  const site = await sites.byPublicKey(v2.site.public_key);
+  const calls = [];
+  const orig = handoff.send;
+  handoff.send = async (url, payload) => { calls.push({ url, payload }); return { ok: true, status: 202, attempts: 1 }; };
+  try {
+    const cid = 'w' + site.id + ':handoff-test-1';
+    const no = await bot.chat({ site, conversationId: cid, message: 'HANDOFF_NOCONSENT bitte', channel: 'widget', meta: {}, langHint: 'de' });
+    assert.equal(calls.length, 0);
+    assert.notEqual(no.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
+    const r = await bot.chat({ site, conversationId: cid, message: 'HANDOFF ja, ich bin einverstanden', channel: 'widget', meta: { pageUrl: 'https://v2.example.com/de/touren' }, langHint: 'de' });
+    assert.equal(r.reply, 'Unser Operator wird sich in Kürze bei Ihnen melden.');
+    assert.equal(calls.length, 1);
+    const p = calls[0].payload;
+    assert.equal(calls[0].url, settings.handoffUrl);
+    assert.equal(p.handoffId, handoff.handoffId(cid));
+    assert.deepEqual([p.name, p.email, p.phone, p.locale, p.consent, p.pageUrl], ['Anna Müller', 'anna@example.com', '+49 151 2345678', 'de', true, 'https://v2.example.com/de/touren']);
+    assert.ok(p.transcript.some((m) => m.role === 'user' && /HANDOFF/.test(m.text)));
+    assert.equal((await db.one('SELECT status FROM handoffs WHERE conversation_id = ?', cid)).status, 'sent');
+    const again = await bot.chat({ site, conversationId: cid, message: 'HANDOFF nochmal', channel: 'widget', meta: {}, langHint: 'tr' });
+    assert.equal(calls.length, 1); // same conversation → not sent twice
+    assert.equal(again.reply, 'Operatörümüz en kısa sürede sizinle iletişime geçecek.');
+    const en = await bot.chat({ site, conversationId: 'w' + site.id + ':handoff-test-2', message: 'HANDOFF please', channel: 'widget', meta: {}, langHint: 'en' });
+    assert.equal(en.reply, 'Our operator will contact you shortly.');
+    assert.equal(calls[1].payload.locale, 'en');
+  } finally { handoff.send = orig; delete process.env.CHATBOT_WEBHOOK_SECRET; }
+});

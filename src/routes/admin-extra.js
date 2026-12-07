@@ -97,7 +97,7 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     const base = String(config.openai.baseURL || '');
     res.json({
       role: req.admin.role, email: req.admin.email, totp: req.admin.totp,
-      telegram: !!config.telegramBotToken, smtp: !!config.smtp.host,
+      telegram: !!config.telegramBotToken, smtp: !!config.smtp.host, handoffSecret: !!process.env.CHATBOT_WEBHOOK_SECRET,
       provider: /googleapis|gemini/i.test(base) ? 'Gemini' : base ? 'OpenAI-compatible' : 'OpenAI',
       model: config.openai.model, moderation: config.openai.moderationEnabled,
       ai: { calls: Number(ai.calls), tokens: Number(ai.tokens), dailyLimit: accounts <= 1 ? config.aiDailyCallLimit : 0 },

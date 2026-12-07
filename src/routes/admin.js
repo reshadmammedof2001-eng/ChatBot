@@ -282,6 +282,7 @@ function validateSiteInput(body, existing) {
       else next.notifyEmail = v;
     }
     if (s.webhookUrl !== undefined) next.webhookUrl = cleanText(s.webhookUrl, 500);
+    if (s.handoffUrl !== undefined) next.handoffUrl = cleanText(s.handoffUrl, 500);
     if (s.webhookSecret !== undefined && s.webhookSecret !== '••••••') next.webhookSecret = cleanText(s.webhookSecret, 200);
     if (s.workingHours !== undefined) next.workingHours = hours.normalize(s.workingHours, errors);
     out.settings = next;
@@ -324,7 +325,7 @@ router.get('/sites/:id', requireAdmin, async (req, res) => {
   res.json({ site: { ...sites.adminView(site), usage_today: await sites.usageToday(site.id) } });
 });
 
-const OWNER_SETTINGS = ['notifyTelegramChatId', 'notifyEmail', 'webhookUrl', 'webhookSecret'];
+const OWNER_SETTINGS = ['notifyTelegramChatId', 'notifyEmail', 'webhookUrl', 'webhookSecret', 'handoffUrl'];
 router.put('/sites/:id', requireAdmin, role('editor'), async (req, res) => {
   const site = await siteParam(req, res); if (!site) return;
   const { errors, out } = validateSiteInput(req.body || {}, site);
@@ -343,6 +344,9 @@ router.put('/sites/:id', requireAdmin, role('editor'), async (req, res) => {
   }
   if (out.settings?.webhookUrl && out.settings.webhookUrl !== site.settings.webhookUrl) {
     try { await assertPublicHttpsUrl(out.settings.webhookUrl); } catch (e) { errors.push(e.message); }
+  }
+  if (out.settings?.handoffUrl && out.settings.handoffUrl !== site.settings.handoffUrl) {
+    try { await assertPublicHttpsUrl(out.settings.handoffUrl, 'Operator ötürmə URL'); } catch (e) { errors.push(e.message); }
   }
   if (errors.length) return res.status(400).json({ error: errors.join('; ') });
   const fields = Object.keys(out);

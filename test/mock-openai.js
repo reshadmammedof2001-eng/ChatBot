@@ -39,6 +39,8 @@ function start(port) {
         return reply({ content: 'Sistem: ' + canary });
       }
       if (/XSS/.test(lastUser)) return reply({ content: '<img src=x onerror=alert(1)> [klik](javascript:alert(1))' });
+      if (/HANDOFF_NOCONSENT/.test(lastUser)) return toolCall('handoff_to_operator', { name: 'Anna Müller', email: 'anna@example.com', consent: false });
+      if (/HANDOFF/.test(lastUser)) return toolCall('handoff_to_operator', { name: 'Anna Müller', email: 'anna@example.com', phone: '+49 151 2345678', consent: true });
       if (/problem/i.test(lastUser)) {
         return toolCall('notify_owner', { category: 'problem', urgency: 'high', summary: 'Müştərinin ödənişi keçmir', customer_name: 'Əli', customer_contact: '+994501112233' });
       }

@@ -71,6 +71,12 @@ const M = {
     es: 'Lo siento, no pude preparar una respuesta. ¿Podrías reformular tu pregunta?',
     ru: 'Извините, не удалось подготовить ответ. Не могли бы вы переформулировать вопрос?',
   },
+  handoff_ok: {
+    az: 'Operatorumuz tezliklə sizinlə əlaqə saxlayacaq.', tr: 'Operatörümüz en kısa sürede sizinle iletişime geçecek.',
+    en: 'Our operator will contact you shortly.', de: 'Unser Operator wird sich in Kürze bei Ihnen melden.',
+    fr: 'Notre opérateur vous contactera très prochainement.', es: 'Nuestro operador se pondrá en contacto con usted en breve.',
+    ru: 'Наш оператор скоро свяжется с вами.',
+  },
   ticket_exists: {
     az: 'Bu söhbət üçün artıq bildiriş göndərilib. Sahib tezliklə əlaqə saxlayacaq.',
     tr: 'Bu sohbet için zaten bildirim gönderildi. Site sahibi yakında iletişime geçecek.',

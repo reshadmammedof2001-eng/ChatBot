@@ -123,6 +123,16 @@ function schema(dialect) {
       created_at ${BIG} NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_unans_site ON unanswered(site_id, created_at);
+    CREATE TABLE IF NOT EXISTS handoffs (
+      conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      handoff_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      http_status INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at ${BIG} NOT NULL,
+      updated_at ${BIG} NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS ai_usage (
       day TEXT PRIMARY KEY,
       calls ${BIG} NOT NULL DEFAULT 0,

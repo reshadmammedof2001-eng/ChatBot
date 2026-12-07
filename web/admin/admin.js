@@ -396,6 +396,7 @@
       email: h('input', { type: 'email', value: st.notifyEmail }),
       webhook: h('input', { type: 'url', value: st.webhookUrl, placeholder: 'https://...' }),
       webhookSecret: h('input', { type: 'password', value: st.webhookSecret, autocomplete: 'off' }),
+      handoff: h('input', { type: 'url', value: st.handoffUrl || '', placeholder: 'https://example.com/api/v1/integrations/chatbot/handoff' }),
       whOn: h('input', { type: 'checkbox', checked: wh.enabled }),
       whTz: tzSelect(wh.timezone),
       whFrom: h('input', { type: 'time', value: wh.from || '09:00' }),
@@ -403,7 +404,7 @@
       whMsg: h('input', { type: 'text', value: wh.offlineMessage || '', placeholder: 'məs. Hazırda iş saatı deyil. Nömrənizi qoyun, səhər sizə zəng edək.' }),
     };
     // Owner-only fields (where data goes, who can embed, on/off, cost) are read-only for editors.
-    if (!can('owner')) ['origins', 'active', 'limit', 'tg', 'email', 'webhook', 'webhookSecret'].forEach(function (k) { f[k].disabled = true; f[k].title = 'Yalnız sahib dəyişə bilər'; });
+    if (!can('owner')) ['origins', 'active', 'limit', 'tg', 'email', 'webhook', 'webhookSecret', 'handoff'].forEach(function (k) { f[k].disabled = true; f[k].title = 'Yalnız sahib dəyişə bilər'; });
     // ---- Google Sheets helper: the key is generated and put into the script, the URL is built automatically ----
     function sheetsHelper() {
       var m = /[?&]key=([A-Za-z0-9_-]{16,})/.exec(st.webhookUrl || '');
@@ -569,6 +570,9 @@
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Webhook URL ', h('span', { class: 'hint' }, '(HMAC imzalı POST)')), f.webhook),
         h('div', null, h('label', null, 'Webhook sirri'), f.webhookSecret)),
+      h('h3', null, '🧑‍💼 Operatora ötürmə (canlı operator)'),
+      h('p', { class: 'hint' }, 'Doldurulsa: bot cavab tapmayanda və ya müştəri operator istəyəndə ad + e-poçt/telefon və razılıq alır, söhbəti bu ünvana HMAC imzalı (v1) göndərir. İmza sirri serverdə CHATBOT_WEBHOOK_SECRET-dir — ' + (stt.handoffSecret ? '✅ qurulub.' : '❌ qurulmayıb (Vercel env).')),
+      h('label', null, 'Ötürmə endpoint-i (handoff URL)'), f.handoff,
       h('div', { class: 'actions' },
         saveBtn(function () {
           save(card, {
@@ -577,7 +581,7 @@
               botName: f.botName.value, welcomeMessage: f.welcome.value, primaryColor: f.color.value, position: f.position.value,
               language: f.language.value, moderation: f.moderation.checked,
               welcomeMessages: Object.keys(wmInputs).reduce(function (acc, k) { acc[k] = wmInputs[k].value; return acc; }, {}),
-              notifyTelegramChatId: f.tg.value, notifyEmail: f.email.value, webhookUrl: f.webhook.value, webhookSecret: f.webhookSecret.value,
+              notifyTelegramChatId: f.tg.value, notifyEmail: f.email.value, webhookUrl: f.webhook.value, webhookSecret: f.webhookSecret.value, handoffUrl: f.handoff.value.trim(),
               workingHours: {
                 enabled: f.whOn.checked, timezone: f.whTz.value.trim(), from: f.whFrom.value, to: f.whTo.value, offlineMessage: f.whMsg.value,
                 days: dayBoxes.filter(function (b) { return b.checked; }).map(function (b) { return b.getAttribute('data-day'); }),

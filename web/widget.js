@@ -128,6 +128,8 @@
     }
     if (d.type === 'cb:ready') {
       ready = true;
+      // Page the visitor is on (no query/hash), so an operator knows the context of a handoff.
+      frame.contentWindow.postMessage({ type: 'cb:page', url: location.origin + location.pathname }, base);
       var q = outbox; outbox = [];
       q.forEach(function (m) { frame.contentWindow.postMessage(m, base); });
       emit('ready');

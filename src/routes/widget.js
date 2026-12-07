@@ -105,6 +105,16 @@ const convLimiter = rateLimit({
   message: { error: 'Too many requests', code: 'rate' },
 });
 
+// Only a page on the conversation's own (allowed) origin, without query string or fragment.
+function pageUrlFor(raw, origin) {
+  if (typeof raw !== 'string' || raw.length > 500) return origin || null;
+  try {
+    const u = new URL(raw);
+    if (u.origin !== origin) return origin || null;
+    return u.origin + u.pathname;
+  } catch { return origin || null; }
+}
+
 async function requireWidget(req, res, next) {
   try {
   const origin = req.get('origin');
@@ -130,7 +140,7 @@ router.post('/api/widget/chat', ipLimiter, requireWidget, convLimiter, async (re
   try {
     const out = await bot.chat({
       site: req.site, conversationId: req.widget.c, message, channel: 'widget',
-      meta: { origin: req.widget.o, ipHash: ipHash(req) },
+      meta: { origin: req.widget.o, ipHash: ipHash(req), pageUrl: pageUrlFor(req.body?.pageUrl, req.widget.o) },
       langHint: req.body?.lang, acceptLanguage: req.get('accept-language'),
     });
     res.json({ reply: out.reply, ticketId: out.ticketId, lang: out.lang });

@@ -190,11 +190,13 @@
   // --- Init ---
   // Commands from the embedding page (window.SecureChatbot API): only from our parent, exact origin.
   var pending = [];
+  var pageUrl = '';
   window.addEventListener('message', function (ev) {
     if (ev.source !== parent || !cfg.po || ev.origin !== cfg.po) return;
     var d = ev.data;
     if (!d || typeof d !== 'object') return;
     if (d.type === 'cb:lang' && I18N[d.lang]) { lang = d.lang; applyLang(); }
+    if (d.type === 'cb:page' && typeof d.url === 'string' && d.url.indexOf(cfg.po + '/') === 0) pageUrl = d.url.slice(0, 500);
     if (d.type === 'cb:ask' && typeof d.text === 'string' && !cfg.inactive) {
       var text = d.text.trim().slice(0, 2000);
       if (!text) return;
@@ -223,7 +225,7 @@
     add('user', text);
     toParent({ type: 'cb:message', role: 'user' });
     var t = typing();
-    api('POST', '/api/widget/chat', { message: text, lang: lang }).then(function (r) {
+    api('POST', '/api/widget/chat', { message: text, lang: lang, pageUrl: pageUrl || undefined }).then(function (r) {
       t.remove();
       if (r.ok) {
         add('bot', r.data.reply);
