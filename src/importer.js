@@ -76,7 +76,25 @@ function decodeEntities(s) {
   });
 }
 
+// Cloudflare "email obfuscation": the address is hex-encoded (first byte = XOR key) and decoded by JS in the
+// browser; without it the page only says "[email protected]". Decode it back to the plain address.
+function cfDecode(hex) {
+  if (!/^(?:[0-9a-f]{2}){2,128}$/i.test(hex)) return '';
+  const key = parseInt(hex.slice(0, 2), 16);
+  let out = '';
+  for (let i = 2; i < hex.length; i += 2) out += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16) ^ key);
+  try { out = decodeURIComponent(escape(out)); } catch { /* keep as is */ }
+  return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(out) ? out : '';
+}
+function decodeCfEmails(html) {
+  return html
+    .replace(/<(span|a)\b[^>]*\bdata-cfemail\s*=\s*["']([0-9a-fA-F]+)["'][^>]*>[\s\S]*?<\/\1\s*>/gi, (m, tag, hex) => cfDecode(hex) || m)
+    .replace(/<a\b[^>]*\bhref\s*=\s*["'][^"']*\/cdn-cgi\/l\/email-protection#([0-9a-fA-F]+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi,
+      (m, hex, inner) => (/email|protected|\[/i.test(inner.replace(/<[^>]+>/g, '')) || !inner.replace(/<[^>]+>/g, '').trim() ? (cfDecode(hex) || m) : `${inner} ${cfDecode(hex)}`));
+}
+
 function htmlToText(html, seen = new Set()) {
+  html = decodeCfEmails(html);
   const title = decodeEntities((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1] || '').replace(/\s+/g, ' ').trim();
   let s = html
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -250,4 +268,4 @@ async function importSite(startUrl, { maxPages = 1, deadlineMs = 40_000, concurr
   return { pages, text: parts.join('\n\n'), errors: errors.slice(0, 20), source };
 }
 
-module.exports = { importSite, htmlToText, sameSiteLinks, fetchPage, sitemapUrls, inSection };
+module.exports = { cfDecode, importSite, htmlToText, sameSiteLinks, fetchPage, sitemapUrls, inSection };

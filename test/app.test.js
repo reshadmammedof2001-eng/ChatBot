@@ -479,7 +479,17 @@ test('rate limits and login failures are stored hashed in the database', async (
 // ---------- Admin panel features (v2) ----------
 const totp = require('../src/totp');
 const hours = require('../src/hours');
-const { htmlToText, sameSiteLinks, inSection } = require('../src/importer');
+const { htmlToText, sameSiteLinks, inSection, cfDecode } = require('../src/importer');
+
+test('importer: decodes Cloudflare-protected e-mail addresses', () => {
+  const html = '<p>E-Mail: <a href="/cdn-cgi/l/email-protection#f891969e97b89e9c8b909794919c9981d69b9795"><span class="__cf_email__" data-cfemail="3d54535b527d5b594e55525154595c44135e5250">[email&#160;protected]</span></a></p>'
+    + '<a href="/cdn-cgi/l/email-protection#d4bdbab2bb94b2b0a7bcbbb8bdb0b5adfab7bbb9" class="c"><svg></svg>Schreiben Sie uns</a>';
+  const { text } = htmlToText(html);
+  assert.match(text, /E-Mail: info@fdsholiday\.com/);
+  assert.match(text, /Schreiben Sie uns info@fdsholiday\.com/);
+  assert.doesNotMatch(text, /protected/);
+  assert.equal(cfDecode('zz'), '');
+});
 
 test('importer: sitemap section filter follows the start URL path', () => {
   assert.equal(inSection('https://x.com/de/touren/a', 'https://x.com/de'), true);
