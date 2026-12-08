@@ -479,7 +479,15 @@ test('rate limits and login failures are stored hashed in the database', async (
 // ---------- Admin panel features (v2) ----------
 const totp = require('../src/totp');
 const hours = require('../src/hours');
-const { htmlToText, sameSiteLinks } = require('../src/importer');
+const { htmlToText, sameSiteLinks, inSection } = require('../src/importer');
+
+test('importer: sitemap section filter follows the start URL path', () => {
+  assert.equal(inSection('https://x.com/de/touren/a', 'https://x.com/de'), true);
+  assert.equal(inSection('https://x.com/de', 'https://x.com/de/'), true);
+  assert.equal(inSection('https://x.com/tr/turlar/a', 'https://x.com/de'), false);
+  assert.equal(inSection('https://x.com/deals', 'https://x.com/de'), false);
+  assert.equal(inSection('https://x.com/anything', 'https://x.com/'), true);
+});
 const { toCsv } = require('../src/csv');
 const v2 = {};
 

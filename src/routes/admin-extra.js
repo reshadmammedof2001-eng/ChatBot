@@ -477,11 +477,11 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     let url = cleanText(req.body?.url, 500);
     if (!url) return res.status(400).json({ error: 'Ünvan daxil edin' });
     if (!/^[a-z]+:\/\//i.test(url)) url = 'https://' + url;
-    const maxPages = Math.min(Math.max(parseInt(req.body?.maxPages, 10) || 1, 1), 15);
+    const maxPages = Math.min(Math.max(parseInt(req.body?.maxPages, 10) || 1, 1), 100);
     try {
-      const out = await importSite(url, { maxPages, deadlineMs: 45_000 });
+      const out = await importSite(url, { maxPages, deadlineMs: 50_000 });
       if (!out.text) return res.status(400).json({ error: 'Səhifədə mətn tapılmadı (sayt JavaScript ilə yüklənirsə, mətni əl ilə köçürün)' });
-      await audit(req, 'kb_import', `${site.id}: ${url} (${out.pages.length} səhifə)`);
+      await audit(req, 'kb_import', `${site.id}: ${url} (${out.pages.length} səhifə, ${out.source})`);
       res.json(out);
     } catch (e) {
       const code = e.code || e.cause?.code;

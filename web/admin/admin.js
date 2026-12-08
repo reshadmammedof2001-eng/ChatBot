@@ -618,13 +618,15 @@
       fl.text().then(function (t) { kb.value = (kb.value ? kb.value + '\n\n' : '') + t; count(); });
     } });
     var url = h('input', { type: 'url', placeholder: (s.allowed_origins[0] || 'https://example.com') });
-    var pages = h('select', null, opts([['1', 'Yalnız bu səhifə'], ['5', '5 səhifəyə qədər'], ['10', '10 səhifəyə qədər'], ['15', '15 səhifəyə qədər']], '5'));
+    var pages = h('select', null, opts([['1', 'Yalnız bu səhifə'], ['15', '15 səhifəyə qədər'], ['50', '50 səhifəyə qədər'], ['100', 'Bütün sayt (100 səhifəyə qədər)']], '100'));
+    var replaceBox = h('input', { type: 'checkbox' });
     var result = h('div');
     var importBtn = h('button', { onclick: function () {
       importBtn.disabled = true; importBtn.textContent = '⏳ Yüklənir… (1 dəqiqəyə qədər)';
       api('POST', '/sites/' + s.id + '/import-url', { url: url.value || s.allowed_origins[0] || '', maxPages: Number(pages.value) }).then(function (d) {
-        kb.value = (kb.value ? kb.value + '\n\n' : '') + d.text; count();
-        put(result, h('div', { class: 'msg ok' }, '✅ ' + d.pages.length + ' səhifə əlavə edildi (' + d.text.length.toLocaleString() + ' simvol). Mətni yoxlayın, lazımsız hissələri silin və "Yadda saxla" basın.'),
+        kb.value = (kb.value && !replaceBox.checked ? kb.value + '\n\n' : '') + d.text; count();
+        var how = d.source === 'sitemap' ? ' — sitemap.xml-dən' : d.source === 'links' ? ' — linklər üzrə' : '';
+        put(result, h('div', { class: 'msg ok' }, '✅ ' + d.pages.length + ' səhifə ' + (replaceBox.checked ? 'yükləndi, köhnə mətn əvəz edildi' : 'əlavə edildi') + how + ' (' + d.text.length.toLocaleString() + ' simvol). Mətni yoxlayın, lazımsız hissələri silin və "Yadda saxla" basın.'),
           h('ul', { class: 'hint' }, d.pages.map(function (p) { return h('li', null, (p.title || p.url) + ' — ' + p.url); })),
           d.errors && d.errors.length ? h('details', { class: 'hint' }, h('summary', null, d.errors.length + ' səhifə açılmadı'), d.errors.map(function (e) { return h('div', null, e); })) : null);
       }).catch(function (e) { put(result, h('div', { class: 'msg err' }, e.message)); })
@@ -635,6 +637,8 @@
       can('editor') ? h('div', { class: 'importbox' },
         h('label', null, '🌐 Saytınızdan avtomatik məlumat yığ ', h('span', { class: 'hint' }, '— səhifələrin mətni aşağıdakı bilik bazasına əlavə olunur')),
         h('div', { class: 'row' }, url, pages),
+        h('label', { class: 'hint' }, replaceBox, ' Bilik bazasındakı köhnə mətni əvəz et (saytı yenidən yükləyəndə tövsiyə olunur)'),
+        h('p', { class: 'hint' }, 'Məsləhət: yalnız bir dili yükləmək üçün həmin dilin ünvanını yazın (məs. https://sayt.com/de) — yalnız /de/ altındakı səhifələr götürülür.'),
         h('div', { class: 'actions' }, importBtn), result) : null,
       h('label', null, 'Bilik bazası ', h('span', { class: 'hint' }, '— bot sualla uyğun hissələri avtomatik tapır. '), counter), kb,
       h('label', null, 'Və ya mətn faylı əlavə et (.txt, .md)'), file,
