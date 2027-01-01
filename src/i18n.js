@@ -95,6 +95,15 @@ const M = {
     es: 'Ya se ha enviado una notificación para esta conversación. El propietario te contactará pronto.',
     ru: 'Уведомление по этому диалогу уже отправлено. Владелец скоро свяжется с вами.',
   },
+  wa_text_only: {
+    az: 'Hazırda yalnız mətn mesajlarını oxuya bilirəm. Zəhmət olmasa sualınızı yazın.',
+    tr: 'Şu anda yalnızca metin mesajlarını okuyabiliyorum. Lütfen sorunuzu yazın.',
+    en: 'I can only read text messages right now. Please type your question.',
+    de: 'Ich kann derzeit nur Textnachrichten lesen. Bitte schreiben Sie Ihre Frage.',
+    fr: 'Je ne peux lire que les messages texte pour le moment. Veuillez écrire votre question.',
+    es: 'Por ahora solo puedo leer mensajes de texto. Por favor, escribe tu pregunta.',
+    ru: 'Сейчас я могу читать только текстовые сообщения. Пожалуйста, напишите ваш вопрос.',
+  },
   // Example refusal text given to the model (it is told to say this in the user's language).
   off_topic: {
     az: 'Bağışlayın, mən yalnız {site} və onun xidmətləri ilə bağlı suallara cavab verə bilirəm. Sizə bu mövzuda necə kömək edə bilərəm?',

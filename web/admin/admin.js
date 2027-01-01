@@ -341,7 +341,7 @@
   }
 
   var TABS = [['settings', '⚙️ Ayarlar'], ['knowledge', '📚 Bilik bazası'], ['faq', '❓ Sual-cavab'], ['test', '🧪 Botu yoxla'], ['tickets', '🎫 Biletlər'],
-    ['chats', '💬 Söhbətlər'], ['unanswered', '🤷 Cavabsız suallar'], ['stats', '📊 Statistika'], ['install', '🔌 Quraşdırma']];
+    ['booking', '📅 Randevular'], ['chats', '💬 Söhbətlər'], ['whatsapp', '🟢 WhatsApp'], ['unanswered', '🤷 Cavabsız suallar'], ['stats', '📊 Statistika'], ['install', '🔌 Quraşdırma']];
 
   function renderSite(newSecret) {
     var s = state.site;
@@ -361,7 +361,7 @@
         h('strong', null, '⚠️ Gizli API açarı (yalnız bir dəfə göstərilir, təhlükəsiz yerdə saxlayın):'), h('br'),
         h('code', null, newSecret)) : null);
 
-    var fn = { settings: settingsTab, knowledge: knowledgeTab, faq: faqTab, test: testTab, tickets: ticketsTab, chats: chatsTab, unanswered: unansweredTab, stats: statsTab, install: installTab }[state.tab] || settingsTab;
+    var fn = { settings: settingsTab, knowledge: knowledgeTab, faq: faqTab, test: testTab, tickets: ticketsTab, chats: chatsTab, booking: bookingTab, whatsapp: whatsappTab, unanswered: unansweredTab, stats: statsTab, install: installTab }[state.tab] || settingsTab;
     body.appendChild(fn(s));
     page([header, h('div', { class: 'card' }, tabBar, body)]);
   }
@@ -760,7 +760,7 @@
         var t = d.ticket;
         var text = h('textarea', { rows: 3, placeholder: 'Daxili qeyd (yalnız komanda görür) və ya müştəriyə cavab…' });
         var notes = d.notes.map(function (n) {
-          var del = n.delivery ? ' — ' + [n.delivery.chat === 'saved' ? 'chat-a yazıldı' : null, n.delivery.email === 'sent' ? 'e-poçt göndərildi' : n.delivery.email === 'error' ? 'e-poçt xətası' : null].filter(Boolean).join(', ') : '';
+          var del = n.delivery ? ' — ' + [n.delivery.chat === 'saved' ? 'chat-a yazıldı' : n.delivery.chat === 'sent' ? 'WhatsApp-a göndərildi' : null, n.delivery.email === 'sent' ? 'e-poçt göndərildi' : n.delivery.email === 'error' ? 'e-poçt xətası' : null].filter(Boolean).join(', ') : '';
           return h('div', { class: 'note ' + n.kind }, h('div', { class: 'hint' }, (n.kind === 'reply' ? '↩️ Müştəriyə cavab' : '📝 Qeyd') + ' · ' + n.author + ' · ' + fmtDate(n.created_at) + del), n.body);
         });
         function post(kind) {
@@ -790,7 +790,7 @@
                 if (!confirm('Bilet #' + t.id + ' həmişəlik silinsin?')) return;
                 api('DELETE', '/sites/' + s.id + '/tickets/' + t.id).then(function () { put(detail); load(); }).catch(showErr);
               } }, '🗑 Sil') : null),
-            h('p', { class: 'hint' }, 'Cavab müştərinin chat tarixçəsinə yazılır (müştəri 12 saat ərzində widget-i yenidən açsa görəcək)' + (d.can_email ? ' və e-poçtuna göndərilir.' : '. E-poçtla göndərmək üçün müştərinin əlaqəsi e-poçt olmalı və serverdə SMTP qurulmalıdır.'))) : null));
+            h('p', { class: 'hint' }, 'WhatsApp müştərisinə cavab birbaşa WhatsApp-a gedir. Digər hallarda cavab müştərinin chat tarixçəsinə yazılır (müştəri 12 saat ərzində widget-i yenidən açsa görəcək)' + (d.can_email ? ' və e-poçtuna göndərilir.' : '. E-poçtla göndərmək üçün müştərinin əlaqəsi e-poçt olmalı və serverdə SMTP qurulmalıdır.'))) : null));
         detail.scrollIntoView({ behavior: 'smooth' });
       }).catch(showErr);
     }
@@ -808,12 +808,202 @@
       listBox, detail);
   }
 
+  // ---------- Appointments ----------
+  var DAY_AZ = [['mon', 'B.e.'], ['tue', 'Ç.a.'], ['wed', 'Ç.'], ['thu', 'C.a.'], ['fri', 'C.'], ['sat', 'Ş.'], ['sun', 'B.']];
+  var APPT_STATUS = { confirmed: 'Təsdiqlənib', cancelled: 'Ləğv edilib', done: 'Gəldi', no_show: 'Gəlmədi' };
+  function bookingTab(s) {
+    var root = h('div', null, h('p', null, 'Yüklənir…'));
+    function draw() {
+      api('GET', '/sites/' + s.id + '/booking').then(function (d) {
+        var ready = d.services.length && d.staff.length;
+        put(root,
+          !d.settings.enabled ? h('div', { class: 'msg warn' }, 'Bot hələ randevu yazmır. Aşağıda xidmətləri və işçiləri əlavə edin, "Bot randevu yazsın" seçin və yadda saxlayın.') : null,
+          d.settings.enabled && !ready ? h('div', { class: 'msg warn' }, 'Randevu üçün ən azı bir xidmət və bir işçi lazımdır.') : null,
+          ready ? appointmentList(s, d) : null,
+          bookingSetup(s, d, draw, !ready));
+      }).catch(function (e) { put(root, h('div', { class: 'msg err' }, e.message)); });
+    }
+    draw();
+    return root;
+  }
+
+  function appointmentList(s, cfg) {
+    var listBox = h('div');
+    var from = h('input', { type: 'date' }), to = h('input', { type: 'date' });
+    var status = h('select', null, opts([['', 'Bütün statuslar']].concat(Object.keys(APPT_STATUS).map(function (k) { return [k, APPT_STATUS[k]]; })), 'confirmed'));
+    var base = '/sites/' + s.id + '/appointments';
+    function load() {
+      api('GET', base + '?' + qs({ from: from.value, to: to.value, status: status.value })).then(function (d) {
+        from.value = d.from; to.value = d.to;
+        put(listBox, d.appointments.length ? h('table', null,
+          h('thead', null, h('tr', null, ['Vaxt', 'Xidmət', 'İşçi', 'Müştəri', 'Status', ''].map(function (t) { return h('th', null, t); }))),
+          h('tbody', null, d.appointments.map(function (a) {
+            function set(st, question) {
+              if (question && !confirm(question)) return;
+              api('PATCH', base + '/' + a.id, { status: st }).then(function (r) {
+                load();
+                if (st !== 'cancelled') return;
+                if (r.customer === 'sent') flash(box, 'Ləğv edildi, müştəriyə WhatsApp-da yazıldı ✓', true);
+                else flash(box, 'Ləğv edildi. Müştəriyə mesaj getmədi, özünüz xəbər verin: ' + a.customer_phone + (r.error ? ' (' + r.error + ')' : ''));
+              }).catch(function (e) { flash(box, e.message); });
+            }
+            return h('tr', { class: a.status === 'cancelled' ? 'archived' : '' },
+              h('td', null, a.when), h('td', null, a.service_name), h('td', null, a.staff_name),
+              h('td', null, a.customer_name, h('div', null, a.customer_phone), a.note ? h('div', { class: 'hint' }, a.note) : null),
+              h('td', null, h('span', { class: 'badge ' + (a.status === 'confirmed' ? 'open' : '') }, APPT_STATUS[a.status])),
+              h('td', null, a.status === 'confirmed' && can('editor') ? h('div', { class: 'chips' },
+                h('button', { class: 'small', onclick: function () { set('done'); } }, 'Gəldi'),
+                h('button', { class: 'small', onclick: function () { set('no_show'); } }, 'Gəlmədi'),
+                h('button', { class: 'small danger', onclick: function () { set('cancelled', 'Randevu ləğv edilsin?'); } }, 'Ləğv et')) : null));
+          }))) : h('p', { class: 'hint' }, 'Bu aralıqda randevu yoxdur.'));
+      }).catch(function (e) { put(listBox, h('div', { class: 'msg err' }, e.message)); });
+    }
+    [from, to, status].forEach(function (x) { x.addEventListener('change', load); });
+    var box = h('div', null, h('h3', null, 'Randevular'),
+      h('div', { class: 'filters' }, from, to, status, h('button', { onclick: load }, '↻ Yenilə')),
+      listBox, can('editor') ? manualAppointment(s, cfg, load) : null);
+    load();
+    return box;
+  }
+
+  function manualAppointment(s, cfg, done) {
+    var service = h('select', null, cfg.services.map(function (x) { return h('option', { value: x.id }, x.name + ' (' + x.duration_min + ' dəq)'); }));
+    var staff = h('select', null, h('option', { value: '' }, 'İstənilən işçi'), cfg.staff.map(function (x) { return h('option', { value: x.id }, x.name); }));
+    var date = h('input', { type: 'date' }), time = h('select', null, h('option', { value: '' }, 'Əvvəlcə tarix seçin'));
+    var name = h('input', { type: 'text', placeholder: 'Ad' }), phone = h('input', { type: 'text', placeholder: '+994501112233' }), note = h('input', { type: 'text', placeholder: 'Qeyd (istəyə bağlı)' });
+    function slots() {
+      if (!date.value) return;
+      api('GET', '/sites/' + s.id + '/free-slots?' + qs({ service: service.value, staff: staff.value, date: date.value })).then(function (d) {
+        put(time, d.times.length ? d.times.map(function (t) { return h('option', { value: t }, t); }) : h('option', { value: '' }, 'Boş saat yoxdur'));
+      }).catch(function (e) { flash(box, e.message); });
+    }
+    [service, staff, date].forEach(function (x) { x.addEventListener('change', slots); });
+    var box = h('details', { class: 'guide' }, h('summary', null, '➕ Randevunu əl ilə yaz (zəng edənlər üçün)'),
+      h('div', { class: 'row3' }, h('div', null, h('label', null, 'Xidmət'), service), h('div', null, h('label', null, 'İşçi'), staff), h('div', null, h('label', null, 'Tarix və saat'), h('div', { class: 'chips' }, date, time))),
+      h('div', { class: 'row3' }, h('div', null, h('label', null, 'Müştəri'), name), h('div', null, h('label', null, 'Telefon'), phone), h('div', null, h('label', null, 'Qeyd'), note)),
+      h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: function () {
+        api('POST', '/sites/' + s.id + '/appointments', { service_id: Number(service.value), staff_id: Number(staff.value) || null, date: date.value, time: time.value, name: name.value, phone: phone.value, note: note.value })
+          .then(function () { name.value = phone.value = note.value = ''; slots(); done(); flash(box, 'Randevu yazıldı ✓', true); })
+          .catch(function (e) { flash(box, e.message); slots(); });
+      } }, 'Randevunu yaz')));
+    return box;
+  }
+
+  function bookingSetup(s, d, redraw, open) {
+    var st = d.settings;
+    var enabled = h('input', { type: 'checkbox', checked: st.enabled });
+    var step = h('select', null, opts([['10', '10 dəqiqə'], ['15', '15 dəqiqə'], ['20', '20 dəqiqə'], ['30', '30 dəqiqə'], ['60', '1 saat']], String(st.slotStep)));
+    var notice = h('input', { type: 'number', min: 0, max: 10080, value: st.minNoticeMin });
+    var ahead = h('input', { type: 'number', min: 1, max: 90, value: st.maxDaysAhead });
+    var services = d.services.map(function (x) { return Object.assign({}, x); });
+    var staff = d.staff.map(function (x) { return Object.assign({}, x, { schedule: Object.assign({}, x.schedule), service_ids: x.service_ids.slice() }); });
+    var closures = d.closures.slice();
+    var sBox = h('div'), pBox = h('div'), cBox = h('div');
+    function field(obj, key, attrs) { var i = h('input', Object.assign({ value: obj[key] === undefined ? '' : obj[key], oninput: function () { obj[key] = i.value; } }, attrs)); return i; }
+    function del(list, i, draw) { return can('editor') ? h('button', { class: 'danger small', title: 'Sil', onclick: function () { list.splice(i, 1); draw(); } }, '✕') : null; }
+    function drawServices() {
+      put(sBox, services.length ? services.map(function (x, i) {
+        return h('div', { class: 'bk-service' }, field(x, 'name', { type: 'text', placeholder: 'Xidmətin adı', 'aria-label': 'Xidmətin adı' }),
+          field(x, 'duration_min', { type: 'number', min: 5, max: 480, step: 5, 'aria-label': 'Müddət, dəqiqə' }), h('span', { class: 'hint' }, 'dəq'),
+          field(x, 'price', { type: 'text', placeholder: 'Qiymət, məs. 20 AZN', 'aria-label': 'Qiymət' }), del(services, i, drawServices));
+      }) : h('p', { class: 'hint' }, 'Hələ xidmət yoxdur.'));
+    }
+    function toggle(list, v, on) { var i = list.indexOf(v); if (on && i < 0) list.push(v); if (!on && i >= 0) list.splice(i, 1); }
+    function checks(list, options) {
+      return h('div', { class: 'days' }, options.map(function (o) {
+        return h('label', { class: 'check day' }, h('input', { type: 'checkbox', checked: list.indexOf(o[0]) >= 0, onchange: function (e) { toggle(list, o[0], e.target.checked); } }), o[1]);
+      }));
+    }
+    function drawStaff() {
+      put(pBox, staff.length ? staff.map(function (p, i) {
+        var c = p.schedule;
+        c.days = (c.days || []).slice();
+        return h('div', { class: 'card inner' },
+          h('div', { class: 'bk-head' }, field(p, 'name', { type: 'text', placeholder: 'İşçinin adı, məs. Dr. Aysel', 'aria-label': 'İşçinin adı' }), del(staff, i, drawStaff)),
+          checks(c.days, DAY_AZ),
+          h('div', { class: 'filters' }, 'İş saatı', field(c, 'from', { type: 'time', 'aria-label': 'İşin başlanğıcı' }), '–', field(c, 'to', { type: 'time', 'aria-label': 'İşin sonu' }),
+            'Fasilə', field(c, 'breakFrom', { type: 'time', 'aria-label': 'Fasilənin başlanğıcı' }), '–', field(c, 'breakTo', { type: 'time', 'aria-label': 'Fasilənin sonu' })),
+          d.services.length > 1 ? h('div', null, h('p', { class: 'hint' }, 'Hansı xidmətləri görür? Heç biri seçilməsə, hamısını.'), checks(p.service_ids, d.services.map(function (x) { return [x.id, x.name]; }))) : null);
+      }) : h('p', { class: 'hint' }, 'Hələ işçi yoxdur. Tək işləyirsinizsə, öz adınızı yazın.'));
+    }
+    var cDay = h('input', { type: 'date' }), cWho = h('select', null, h('option', { value: '0' }, 'Hamısı bağlıdır'), d.staff.map(function (p) { return h('option', { value: p.id }, p.name + ' işləmir'); }));
+    function drawClosures() {
+      put(cBox, closures.length ? h('div', { class: 'chips' }, closures.map(function (c, i) {
+        var p = d.staff.filter(function (x) { return x.id === c.staff_id; })[0];
+        return h('span', { class: 'badge' }, c.day + (c.staff_id ? ' · ' + (p ? p.name : 'silinmiş işçi') : ''), ' ', del(closures, i, drawClosures));
+      })) : h('p', { class: 'hint' }, 'Bayram və məzuniyyət günlərini əlavə edin.'));
+    }
+    drawServices(); drawStaff(); drawClosures();
+    var ed = can('editor');
+    var box = h('details', { class: 'guide', open: open }, h('summary', null, '⚙️ Randevu ayarları: xidmətlər, işçilər, bağlı günlər'),
+      h('label', { class: 'check' }, enabled, 'Bot randevu yazsın'),
+      h('div', { class: 'row3' }, h('div', null, h('label', null, 'Saatlar arası addım'), step), h('div', null, h('label', null, 'Ən az neçə dəqiqə əvvəl'), notice), h('div', null, h('label', null, 'Ən çox neçə gün qabağa'), ahead)),
+      h('p', { class: 'hint' }, 'Saat qurşağı: ' + d.timezone + ' ("Ayarlar" bölməsindəki iş saatlarından götürülür).'),
+      h('h3', null, 'Xidmətlər'), sBox, ed ? h('button', { onclick: function () { services.push({ name: '', duration_min: 30, price: '' }); drawServices(); } }, '➕ Xidmət') : null,
+      h('h3', null, 'İşçilər'), pBox, ed ? h('button', { onclick: function () { staff.push({ name: '', schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00', breakFrom: '13:00', breakTo: '14:00' }, service_ids: [] }); drawStaff(); } }, '➕ İşçi') : null,
+      h('h3', null, 'Bağlı günlər'), cBox, ed ? h('div', { class: 'filters' }, cDay, cWho, h('button', { onclick: function () { if (cDay.value) { closures.push({ day: cDay.value, staff_id: Number(cWho.value) }); drawClosures(); } } }, '➕ Bağlı gün')) : null,
+      h('p', { class: 'hint' }, 'Dəyişikliklər artıq yazılmış randevuları silmir.'),
+      h('div', { class: 'actions' }, saveBtn(function () {
+        // A staff member removed from the form takes their closed days along.
+        var ids = staff.map(function (p) { return p.id; });
+        api('PUT', '/sites/' + s.id + '/booking', {
+          settings: { enabled: enabled.checked, slotStep: Number(step.value), minNoticeMin: notice.value, maxDaysAhead: ahead.value },
+          services: services, staff: staff, closures: closures.filter(function (c) { return !c.staff_id || ids.indexOf(c.staff_id) >= 0; }),
+        }).then(function () { redraw(); flash(app.querySelector('.wrap > .card:last-child'), 'Yadda saxlanıldı ✓', true); }).catch(function (e) { flash(box, e.message); });
+      })));
+    return box;
+  }
+
+  // ---------- WhatsApp connection ----------
+  function whatsappTab(s) {
+    var root = h('div', null, h('p', null, 'Yüklənir…'));
+    var base = '/sites/' + s.id + '/whatsapp';
+    function draw(d) {
+      var a = d.account || {};
+      var pid = h('input', { type: 'text', value: a.phone_number_id || '', inputmode: 'numeric' }), waba = h('input', { type: 'text', value: a.waba_id || '', inputmode: 'numeric' });
+      var token = h('input', { type: 'password', autocomplete: 'off', placeholder: d.account ? 'Dəyişmirsə boş saxlayın' : 'EAA…' });
+      var tpl = h('input', { type: 'text', value: a.reminder_template || '', placeholder: 'məs. randevu_xatirlatma' }), lang = h('input', { type: 'text', value: a.reminder_lang || 'az' });
+      var box = h('div', null,
+        !d.server_ready ? h('div', { class: 'msg warn' }, '⚠️ Serverdə WHATSAPP_APP_SECRET və WHATSAPP_VERIFY_TOKEN hələ yazılmayıb. Onlar olmadan WhatsApp mesajları qəbul edilmir (addım 2–3).') : null,
+        d.account ? h('div', { class: 'msg ok' }, '🟢 Qoşulub: ' + (a.display_phone || a.phone_number_id) + (a.verified_name ? ' · ' + a.verified_name : '')) : null,
+        a.last_error ? h('div', { class: 'msg err' }, 'Son xəta (' + fmtDate(a.last_error_at) + '): ' + a.last_error) : null,
+        h('details', { class: 'guide', open: !d.account }, h('summary', null, '📖 Necə qoşulur?'),
+          h('ol', null,
+            h('li', null, 'developers.facebook.com → My Apps → Create App → WhatsApp əlavə edin. Hazırda telefonda adi WhatsApp-da işləyən nömrəni yox, ayrıca nömrə istifadə edin.'),
+            h('li', null, 'App settings → Basic → "App secret" dəyərini serverdə (Vercel → Settings → Environment Variables) WHATSAPP_APP_SECRET kimi yazın.'),
+            h('li', null, 'Özünüz uzun təsadüfi söz uydurun, serverdə WHATSAPP_VERIFY_TOKEN kimi yazın və layihəni yenidən deploy edin.'),
+            h('li', null, 'Meta-da WhatsApp → Configuration → Webhook: aşağıdakı ünvanı və həmin sözü yazın, sonra "messages" sahəsinə abunə olun.'),
+            h('li', null, 'Business settings → System users: daimi token yaradın (icazələr: whatsapp_business_messaging, whatsapp_business_management).'),
+            h('li', null, 'WhatsApp → API Setup bölməsindən Phone number ID və WhatsApp Business Account ID-ni götürüb bura yazın.'),
+            h('li', null, 'Meta hesabında ödəniş üsulu əlavə edin: aylıq pulsuz limitdən sonra mesajlar ödənişlidir.')),
+          h('label', null, 'Webhook ünvanı'), h('pre', { class: 'code' }, location.origin + '/api/whatsapp/webhook')),
+        h('div', { class: 'row' }, h('div', null, h('label', null, 'Phone number ID'), pid), h('div', null, h('label', null, 'WhatsApp Business Account ID'), waba)),
+        h('label', null, 'Giriş tokeni ', h('span', { class: 'hint' }, 'şifrələnmiş saxlanır, bir daha göstərilmir')), token,
+        h('div', { class: 'row' }, h('div', null, h('label', null, 'Xatırlatma şablonu ', h('span', { class: 'hint' }, 'istəyə bağlı')), tpl), h('div', null, h('label', null, 'Şablonun dili'), lang)),
+        h('p', { class: 'hint' }, 'Randevudan bir gün əvvəl xatırlatma göndərmək üçün WhatsApp Manager-də "Utility" şablonu yaradın və təsdiqlənməsini gözləyin. Mətndə 3 dəyişən olmalıdır: {{1}} ad, {{2}} xidmət, {{3}} vaxt. Nümunə: "Salam, {{1}}! {{2}} randevunuz {{3}} vaxtınadır. Gələ bilmirsinizsə, bizə yazın."'),
+        can('owner') ? h('div', { class: 'actions' },
+          h('button', { class: 'primary', onclick: function (e) {
+            var btn = e.target; btn.disabled = true;
+            api('PUT', base, { phoneNumberId: pid.value.trim(), wabaId: waba.value.trim(), token: token.value.trim(), reminderTemplate: tpl.value.trim(), reminderLang: lang.value.trim() })
+              .then(function (x) { draw(x); flash(root, 'WhatsApp qoşuldu ✓', true); }).catch(function (err) { btn.disabled = false; flash(box, err.message); });
+          } }, d.account ? 'Yadda saxla və yoxla' : '🔗 Qoş və yoxla'),
+          d.account ? h('button', { class: 'danger', onclick: function () {
+            if (!confirm('WhatsApp ayrılsın? Bot WhatsApp mesajlarına cavab verməyəcək.')) return;
+            api('DELETE', base).then(load).catch(function (err) { flash(box, err.message); });
+          } }, 'Ayır') : null) : h('p', { class: 'hint' }, 'WhatsApp-ı yalnız sahib (owner) qoşa bilər.'));
+      put(root, box);
+    }
+    function load() { api('GET', base).then(draw).catch(function (e) { put(root, h('div', { class: 'msg err' }, e.message)); }); }
+    load();
+    return root;
+  }
+
   // ---------- Conversations: filters, bulk actions, GDPR erase ----------
   function chatsTab(s) {
     var cf = state.cf;
     var f = {
       q: h('input', { type: 'search', value: cf.q || '', placeholder: '🔎 Mesaj mətnində axtar' }),
-      channel: h('select', null, opts([['', 'Bütün kanallar'], ['widget', 'Widget'], ['api', 'API'], ['test', 'Test (panel)']], cf.channel)),
+      channel: h('select', null, opts([['', 'Bütün kanallar'], ['widget', 'Widget'], ['whatsapp', 'WhatsApp'], ['api', 'API'], ['test', 'Test (panel)']], cf.channel)),
       lang: h('select', null, opts([['', 'Bütün dillər']].concat(Object.keys(LANG_SHORT).map(function (k) { return [k, LANG_SHORT[k]]; })), cf.lang)),
       from: h('input', { type: 'date', value: cf.from || '' }),
       to: h('input', { type: 'date', value: cf.to || '' }),
@@ -843,29 +1033,51 @@
                 h('td', null, can('editor') ? h('input', { type: 'checkbox', onchange: function (e) { selected[c.id] = e.target.checked; } }) : null),
                 h('td', null, fmtDate(c.last_at)), h('td', null, c.channel, c.origin ? h('div', { class: 'hint' }, c.origin) : null), h('td', null, LANG_SHORT[c.lang] || c.lang || '—'),
                 h('td', null, c.preview || '—', c.tickets ? h('div', { class: 'hint' }, '🎫 bilet var') : null), h('td', null, c.message_count),
-                h('td', null, h('button', { onclick: function () {
-                  api('GET', '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id) + '/messages').then(function (m) {
+                h('td', null, h('button', { onclick: function () { openChat(c); } }, 'Bax')));
+            }))));
+      }).catch(function (e) { put(listBox, h('div', { class: 'msg err' }, e.message)); });
+    }
+    function openChat(c) {
+      var base = '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id);
+      api('GET', base + '/messages').then(function (m) {
                     put(log, [h('div', { class: 'actions headrow' }, h('h3', { class: 'nomargin' }, 'Söhbət · ' + fmtDate(c.created_at)),
                       can('owner') ? h('button', { class: 'danger', onclick: function () {
                         if (!confirm('Bu söhbət həmişəlik silinsin?')) return;
                         api('DELETE', '/sites/' + s.id + '/conversations/' + encodeURIComponent(c.id)).then(function () { put(log); load(); }).catch(showErr);
-                      } }, '🗑 Sil') : null)].concat(m.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); })));
+                      } }, '🗑 Sil') : null)].concat(m.messages.map(function (x) { return h('div', { class: 'm ' + x.role }, x.content); }),
+                      c.channel === 'whatsapp' && can('editor') ? operatorBox(c, base, m.bot_paused_until) : null));
                     log.scrollIntoView({ behavior: 'smooth' });
-                  }).catch(showErr);
-                } }, 'Bax')));
-            }))));
-      }).catch(function (e) { put(listBox, h('div', { class: 'msg err' }, e.message)); });
+      }).catch(showErr);
+    }
+    // Operator joins a WhatsApp chat: the message goes to the customer's phone and the bot stays silent.
+    function operatorBox(c, base, pausedUntil) {
+      var paused = pausedUntil > Date.now() / 1000;
+      var text = h('textarea', { rows: 2, placeholder: 'Müştəriyə WhatsApp-da yazın…' });
+      var box = h('div', { class: 'card inner' },
+        h('p', { class: 'hint' }, paused ? '⏸ Bot bu söhbətdə susur: ' + fmtDate(pausedUntil) + ' tarixinə qədər.' : '🤖 Bu söhbətə bot cavab verir. Siz yazsanız, bot 12 saat susacaq.'),
+        text,
+        h('div', { class: 'actions' },
+          h('button', { class: 'primary', onclick: function (e) {
+            var btn = e.target;
+            if (!text.value.trim()) return;
+            btn.disabled = true;
+            api('POST', base + '/reply', { body: text.value }).then(function () { openChat(c); }).catch(function (err) { btn.disabled = false; flash(box, err.message); });
+          } }, '↩️ Göndər'),
+          h('button', { onclick: function () {
+            api('POST', base + '/bot', { paused: !paused }).then(function () { openChat(c); }).catch(function (err) { flash(box, err.message); });
+          } }, paused ? '▶️ Botu yenidən işə sal' : '⏸ Botu sustur')));
+      return box;
     }
     f.q.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
     ['channel', 'lang', 'archived', 'from', 'to'].forEach(function (k) { f[k].addEventListener('change', load); });
     load();
     var contact = h('input', { type: 'text', placeholder: 'məs. ali@example.com və ya +994501112233' });
     var gdpr = can('owner') ? h('details', { class: 'guide' }, h('summary', null, '🛡 Müştərinin məlumatlarını sil (GDPR / şəxsi məlumat tələbi)'),
-      h('p', { class: 'hint' }, 'Bu e-poçt və ya telefonu ehtiva edən bütün söhbətlər, mesajlar və biletlər həmişəlik silinir.'),
+      h('p', { class: 'hint' }, 'Bu e-poçt və ya telefonu ehtiva edən bütün söhbətlər, mesajlar, biletlər və randevular həmişəlik silinir.'),
       h('div', { class: 'actions' }, contact, h('button', { class: 'danger', onclick: function () {
         if (!contact.value.trim() || !confirm('"' + contact.value + '" ilə bağlı bütün məlumatlar həmişəlik silinsin?')) return;
         api('POST', '/sites/' + s.id + '/gdpr-delete', { contact: contact.value }).then(function (d) {
-          flash(gdpr, 'Silindi: ' + d.conversations + ' söhbət, ' + d.tickets + ' bilet', true); contact.value = ''; load();
+          flash(gdpr, 'Silindi: ' + d.conversations + ' söhbət, ' + d.tickets + ' bilet, ' + (d.appointments || 0) + ' randevu', true); contact.value = ''; load();
         }).catch(function (e) { flash(gdpr, e.message); });
       } }, 'Hamısını sil'))) : null;
     return h('div', null,

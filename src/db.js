@@ -138,6 +138,74 @@ function schema(dialect) {
       calls ${BIG} NOT NULL DEFAULT 0,
       tokens ${BIG} NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS services (
+      id ${ID},
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      duration_min INTEGER NOT NULL,
+      price TEXT NOT NULL DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX IF NOT EXISTS idx_services_site ON services(site_id);
+    CREATE TABLE IF NOT EXISTS staff (
+      id ${ID},
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      schedule TEXT NOT NULL DEFAULT '{}',
+      service_ids TEXT NOT NULL DEFAULT '[]',
+      active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX IF NOT EXISTS idx_staff_site ON staff(site_id);
+    CREATE TABLE IF NOT EXISTS closures (
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      day TEXT NOT NULL,
+      staff_id ${BIG} NOT NULL DEFAULT 0,
+      PRIMARY KEY (site_id, day, staff_id)
+    );
+    CREATE TABLE IF NOT EXISTS appointments (
+      id ${ID},
+      site_id ${BIG} NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      service_id ${BIG} NOT NULL,
+      staff_id ${BIG} NOT NULL,
+      service_name TEXT NOT NULL,
+      staff_name TEXT NOT NULL,
+      conversation_id TEXT,
+      customer_name TEXT NOT NULL,
+      customer_phone TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL,
+      starts_at ${BIG} NOT NULL,
+      ends_at ${BIG} NOT NULL,
+      status TEXT NOT NULL,
+      reminded_at ${BIG},
+      created_at ${BIG} NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_appt_site ON appointments(site_id, starts_at);
+    CREATE INDEX IF NOT EXISTS idx_appt_conv ON appointments(conversation_id);
+    CREATE TABLE IF NOT EXISTS booking_slots (
+      staff_id ${BIG} NOT NULL,
+      slot ${BIG} NOT NULL,
+      appointment_id ${BIG} NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+      PRIMARY KEY (staff_id, slot)
+    );
+    CREATE INDEX IF NOT EXISTS idx_slots_appt ON booking_slots(appointment_id);
+    CREATE TABLE IF NOT EXISTS whatsapp_accounts (
+      site_id ${BIG} PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+      phone_number_id TEXT NOT NULL UNIQUE,
+      waba_id TEXT NOT NULL,
+      token_enc TEXT NOT NULL,
+      display_phone TEXT,
+      verified_name TEXT,
+      reminder_template TEXT NOT NULL DEFAULT '',
+      reminder_lang TEXT NOT NULL DEFAULT 'az',
+      last_error TEXT,
+      last_error_at ${BIG},
+      created_at ${BIG} NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS whatsapp_seen (
+      message_id TEXT PRIMARY KEY,
+      created_at ${BIG} NOT NULL
+    );
   `;
 }
 
@@ -154,6 +222,7 @@ function migrations(dialect) {
     ['conversations', 'lang', 'TEXT'],
     ['conversations', 'archived', 'INTEGER NOT NULL DEFAULT 0'],
     ['tickets', 'archived', 'INTEGER NOT NULL DEFAULT 0'],
+    ['conversations', 'bot_paused_until', `${BIG} NOT NULL DEFAULT 0`],
   ];
 }
 

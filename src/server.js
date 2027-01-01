@@ -3,6 +3,7 @@ const { config, validateConfig } = require('./config');
 const db = require('./db');
 const { createApp } = require('./app');
 const { purge } = require('./maintenance');
+const { sendReminders } = require('./whatsapp');
 
 (async () => {
   const problems = validateConfig();
@@ -18,6 +19,9 @@ const { purge } = require('./maintenance');
     .catch((e) => console.error('[retention]', e.message));
   runPurge();
   setInterval(runPurge, 24 * 3600 * 1000).unref();
+
+  // Hourly; each appointment is reminded at most once.
+  setInterval(() => sendReminders().catch((e) => console.error('[reminders]', e.message)), 3600 * 1000).unref();
 
   const app = createApp();
   const server = app.listen(config.port, () => {

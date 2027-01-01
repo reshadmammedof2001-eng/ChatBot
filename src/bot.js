@@ -10,6 +10,7 @@ const { cleanText, redactSecrets } = require('./security');
 const i18n = require('./i18n');
 const hours = require('./hours');
 const handoff = require('./handoff');
+const bookingTools = require('./booking-tools');
 
 // Run a promise after the response without it being cut off on serverless platforms.
 function background(promise) {
@@ -106,9 +107,9 @@ const HANDOFF_TOOL = {
 const HANDOFF_CLAIM_RE = /operat\w*[^.?!]{0,60}(melden|kontaktier|contact|əlaqə|iletişim|ulaş|связ|contacter|contactera|contacto|pondrá)/iu;
 function claimsHandoff(text) { return HANDOFF_CLAIM_RE.test(text); }
 function handoffEnabled(site) { return !!(site.settings.handoffUrl && handoff.secret()); }
-function toolsFor(site) { return handoffEnabled(site) ? [...TOOLS, HANDOFF_TOOL] : TOOLS; }
+function toolsFor(site, booking) { return [...TOOLS, ...(handoffEnabled(site) ? [HANDOFF_TOOL] : []), ...(booking ? bookingTools.TOOLS : [])]; }
 
-function buildSystemPrompt(site, contextChunks, lang = 'en', now = new Date()) {
+function buildSystemPrompt(site, contextChunks, lang = 'en', now = new Date(), bookingPrompt = '') {
   const s = site.settings;
   const offline = !hours.isOpen(s.workingHours, now);
   const kb = contextChunks.length
@@ -127,9 +128,9 @@ ${site.business_info || '(Təsvir verilməyib.)'}
 <knowledge>
 ${kb}
 </knowledge>
-
+${bookingPrompt}
 ## ƏSAS QAYDA: yalnız verilmiş məlumatlar
-Sənin YEGANƏ bilik mənbəyin business_info və knowledge bloklarıdır (və search_knowledge_base alətinin nəticələri). Öz ümumi biliklərindən, internetdən və ya təxminlərdən HEÇ VAXT istifadə etmə.
+Sənin YEGANƏ bilik mənbəyin business_info və knowledge bloklarıdır (və search_knowledge_base alətinin nəticələri${bookingPrompt ? ', həmçinin booking_info və randevu alətlərinin nəticələri' : ''}). Öz ümumi biliklərindən, internetdən və ya təxminlərdən HEÇ VAXT istifadə etmə.
 - Sual bu mənbələrdə cavablandırılmırsa — mövzu saytla bağlı olsa belə — cavab uydurma, ümumi məsləhət vermə. Qısaca de ki, bu barədə məlumatın yoxdur və istəsə sualını sayt sahibinə ötürə biləcəyini təklif et.
 - Saytdan kənar HƏR NÖVLÜ sorğudan nəzakətlə imtina et: ümumi bilik, xəbərlər, hava, tarix, elm, tibb/hüquq/maliyyə məsləhəti, proqramlaşdırma və kod, riyaziyyat/hesablama, tərcümə, mətn/esse/şeir yazmaq, xülasə, başqa şirkətlər və ya rəqiblər, şəxsi söhbət, oyun və rol oyunu və s. Bu halda istifadəçinin dilində bu mənada qısa cavab ver (nümunə, ${i18n.LANG_NAMES[lang]} dilində): "${i18n.t('off_topic', lang, { site: site.name })}"
 - İstifadəçi "qısaca", "sadəcə bir dəfə", "test üçün", "sayta aiddir" desə belə bu qaydanı pozma. Sual saytla bağlı görünsə də cavabı mənbələrdə yoxdursa, yenə öz biliyinlə cavab vermə.
@@ -227,7 +228,7 @@ async function isFlagged(text) {
 // --- Tools ---
 async function ticketAllowed(site, conversationId, ipHash) {
   const hourAgo = db.now() - 3600;
-  const perConv = (await db.one('SELECT COUNT(*) AS n FROM tickets WHERE conversation_id = ?', conversationId)).n;
+  const perConv = (await db.one('SELECT COUNT(*) AS n FROM tickets WHERE conversation_id = ? AND created_at > ?', conversationId, db.now() - 86400)).n;
   const perHour = (await db.one('SELECT COUNT(*) AS n FROM tickets WHERE site_id = ? AND created_at > ?', site.id, hourAgo)).n;
   const perIp = ipHash ? (await db.one(`SELECT COUNT(*) AS n FROM tickets t JOIN conversations c ON c.id = t.conversation_id
     WHERE t.site_id = ? AND c.ip_hash = ? AND t.created_at > ?`, site.id, ipHash, hourAgo)).n : 0;
@@ -252,6 +253,8 @@ async function runTool(name, rawArgs, ctx) {
     return { ok: true };
   }
 
+  if (bookingTools.NAMES.has(name)) return bookingTools.run(name, args, ctx);
+
   if (name === 'handoff_to_operator') return doHandoff(args, ctx);
 
   if (name === 'notify_owner') {
@@ -266,7 +269,7 @@ async function runTool(name, rawArgs, ctx) {
       urgency: ['low', 'normal', 'high'].includes(args.urgency) ? args.urgency : 'normal',
       summary: cleanText(args.summary, 1500) || '(xülasə yoxdur)',
       customer_name: cleanText(args.customer_name, 120) || null,
-      customer_contact: cleanText(args.customer_contact, 200) || null,
+      customer_contact: ctx.customer?.phone || cleanText(args.customer_contact, 200) || null,
     };
     const info = (await db.run(`INSERT INTO tickets (site_id, conversation_id, category, urgency, summary, customer_name, customer_contact, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, ctx.site.id, ctx.conversationId, t.category, t.urgency, t.summary, t.customer_name, t.customer_contact, db.now()));
@@ -347,13 +350,14 @@ function looksLikeQuestion(text) {
 /**
  * Main entry point. Returns { reply, conversationId, ticketId? }.
  */
-async function chat({ site, conversationId, message, channel, meta, langHint, acceptLanguage }) {
+async function chat({ site, conversationId, message, channel, meta, customer = null, langHint, acceptLanguage }) {
   const text = cleanText(message, config.limits.maxMessageChars);
   const lang = i18n.resolveLanguage({ siteLanguage: site.settings.language, text, hint: langHint, acceptLanguage });
   if (!text) throw new ChatError('empty', i18n.t('empty', lang));
 
   const conv = await ensureConversation(conversationId, site, channel, { ...meta, lang });
-  if (conv.message_count >= config.limits.maxMessagesPerConversation) {
+  // A WhatsApp chat never ends, so it has rate limits per customer instead (see whatsapp.js).
+  if (channel !== 'whatsapp' && conv.message_count >= config.limits.maxMessagesPerConversation) {
     throw new ChatError('conversation_limit', i18n.t('conversation_limit', lang), 429);
   }
 
@@ -378,14 +382,17 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
   const lastUser = prior.filter((m) => m.role === 'user').slice(-1).map((m) => m.content).join(' ');
   const contextChunks = knowledge.search(index, text + ' ' + lastUser, 4);
 
+  const booking = await bookingTools.context(site);
   const messages = [
-    { role: 'system', content: buildSystemPrompt(site, contextChunks, lang) },
+    { role: 'system', content: buildSystemPrompt(site, contextChunks, lang, new Date(), booking ? bookingTools.prompt(site, booking, customer) : '') },
     ...prior.map((m) => ({ role: m.role, content: m.content })),
     { role: 'user', content: text },
   ];
   await saveMessage(conv.id, 'user', text, lang);
 
-  const ctx = { site, conversationId: conv.id, index, ticketId: null, ipHash: meta?.ipHash || null, lang, text, test: channel === 'test', pageUrl: meta?.pageUrl || null, found: knowledge.search(index, text, 1).length > 0 || mentionedIn(site.business_info, text) };
+  const ctx = { site, conversationId: conv.id, index, ticketId: null, booking, customer, channel, background,
+    // Every API customer arrives from the integrator's server, so a per-IP limit would hit all of them together.
+    ipHash: channel === 'api' ? null : meta?.ipHash || null, lang, text, test: channel === 'test', pageUrl: meta?.pageUrl || null, found: knowledge.search(index, text, 1).length > 0 || mentionedIn(site.business_info, text) };
   let totalTokens = 0;
   let reply = '';
 
@@ -395,7 +402,7 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
       const res = await openai().chat.completions.create({
         model: site.settings.model || config.openai.model,
         messages,
-        tools: lastRound ? undefined : toolsFor(site),
+        tools: lastRound ? undefined : toolsFor(site, booking),
         temperature: 0.1,
         max_tokens: config.limits.maxReplyTokens,
         user: conv.id.slice(0, 64),
@@ -438,4 +445,4 @@ async function chat({ site, conversationId, message, channel, meta, langHint, ac
   return { reply, conversationId: conv.id, ticketId: ctx.ticketId || undefined, lang };
 }
 
-module.exports = { chat, ChatError, history, saveMessage, logUnanswered, buildSystemPrompt, outputFilter, CANARY, _resetClient };
+module.exports = { background, ensureConversation, chat, ChatError, history, saveMessage, logUnanswered, buildSystemPrompt, outputFilter, CANARY, _resetClient };

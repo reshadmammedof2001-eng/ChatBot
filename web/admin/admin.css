@@ -118,3 +118,7 @@ pre.code.big { font-size: 18px; letter-spacing: 2px; text-align: center; }
 .linkrow input { width: 100%; font-family: ui-monospace, monospace; }
 a.btn { display: inline-block; padding: 8px 14px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; color: inherit; text-decoration: none; font-size: 14px; }
 a.btn:hover { background: #f3f4f6; }
+/* appointments */
+.bk-service { display: grid; grid-template-columns: 1fr 80px auto 170px auto; gap: 8px; align-items: center; margin: 6px 0; }
+.bk-head { display: flex; gap: 8px; align-items: center; }
+@media (max-width: 720px) { .bk-service { grid-template-columns: 1fr 80px auto; } }

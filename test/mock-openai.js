@@ -27,6 +27,10 @@ function start(port) {
       }));
       const toolCall = (name, args) => reply({ content: null, tool_calls: [{ id: 'call_' + calls.length, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 
+      // "TOOL name {json}" makes the model call that tool and answer with the raw tool result.
+      const direct = /^TOOL (\w+) (\{.*\})$/.exec(lastUser);
+      if (direct) return last.role === 'tool' ? reply({ content: last.content }) : toolCall(direct[1], JSON.parse(direct[2]));
+
       if (last.role === 'tool') {
         const data = JSON.parse(last.content);
         if (data.ticket_id) return reply({ content: `Sahibə bildiriş göndərildi (bilet #${data.ticket_id}).` });

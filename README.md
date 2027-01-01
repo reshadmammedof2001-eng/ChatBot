@@ -90,6 +90,20 @@ JavaScript ilə idarə: `SecureChatbot.open()` / `SecureChatbot.close()`.
 
 "Test bildirişi göndər" düyməsi ilə yoxlayın. Webhook imzasının yoxlanması: `examples/webhook-receiver.js`.
 
+### 📅 Randevular
+
+Admin panel → **📅 Randevular**: xidmətlər (müddət, qiymət), işçilər (iş günləri, saatlar, fasilə) və bağlı günlər. "Bot randevu yazsın" seçiləndən sonra bot boş saatları göstərir, randevunu yazır, müştərinin öz randevusunu ləğv edir, sahibə isə bildiriş gedir. Eyni işçiyə eyni vaxta iki randevu yazmaq DB səviyyəsində mümkün deyil. Widget-də, API-də və WhatsApp-da eyni işləyir.
+
+### 🟢 WhatsApp (Meta Cloud API)
+
+1. [developers.facebook.com](https://developers.facebook.com)-da tətbiq yaradıb WhatsApp əlavə edin.
+2. Serverdə `WHATSAPP_APP_SECRET` (App settings → Basic) və `WHATSAPP_VERIFY_TOKEN` (özünüz uydurduğunuz uzun söz) yazın, yenidən deploy edin.
+3. Meta-da webhook: `https://<domen>/api/whatsapp/webhook`, həmin verify token, `messages` sahəsi.
+4. Admin panel → **🟢 WhatsApp**: Phone number ID, WhatsApp Business Account ID və daimi token (`whatsapp_business_messaging`, `whatsapp_business_management`).
+5. İstəyə bağlı xatırlatma: 3 dəyişənli (ad, xidmət, vaxt) "Utility" şablonu təsdiqlədin və adını paneldə yazın. Vercel-də hər gün 14:00 UTC-də (`/api/cron/reminders`, `CRON_SECRET` lazımdır), öz serverinizdə hər saat yoxlanılır; sabahkı randevular üçün bir dəfə, yalnız 10:00–21:00 arası göndərilir.
+
+Operator **💬 Söhbətlər** bölməsindən müştəriyə WhatsApp-da yaza bilər; bundan sonra bot həmin söhbətdə 12 saat susur. Adi mesaj müştərinin son mesajından sonra 24 saat ərzində mümkündür (Meta qaydası). Səsli mesaj və şəkillər oxunmur, bot mətn yazmağı xahiş edir. Mesajlar üçün [Meta tarifləri](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing) keçərlidir.
+
 ---
 
 ## 🔌 REST API (server-dən serverə)
@@ -124,6 +138,7 @@ Cavab:
 | Widget-in başqa saytda istifadəsi | Chat UI ayrıca iframe-də işləyir; brauzer `CSP frame-ancestors` ilə yalnız icazəli domenlərdə göstərir; Referer və `Sec-Fetch-Dest` yoxlanılır |
 | Host saytdan / bot cavabından XSS | Model cavabı yalnız DOM node-ları ilə (heç vaxt `innerHTML`) göstərilir, linklər yalnız `http(s)`; sərt CSP (`script-src 'self'`, inline skript yoxdur); sandboxed iframe; closed Shadow DOM |
 | API açarının oğurlanması | OpenAI açarı yalnız serverdə; sayt gizli açarları DB-də **SHA-256 hash** kimi saxlanılır, yalnız bir dəfə göstərilir, istənilən vaxt yenilənə bilər |
+| WhatsApp webhook saxtalaşdırması | Meta imzası (HMAC-SHA256) yoxlanılır; təkrar çatdırılan mesaj bir dəfə emal olunur; giriş tokeni AES-256-GCM ilə şifrələnir və paneldə göstərilmir |
 | Token saxtalaşdırma | Widget tokenləri HMAC-SHA256 imzalı, 12 saat müddətli, sayt + söhbət + domenə bağlıdır |
 | Prompt injection / sistem promptunun sızması | Sərt sistem qaydaları, bilik bazası və istifadəçi mətni "məlumat" kimi ayrılır, **canary** token ilə çıxış filtri, sirr/kart nömrəsi redaksiyası |
 | Başqa müştərilərin məlumatı | Bot alətləri yalnız cari saytın bilik bazasını oxuyur; söhbətlər sayt ID-si ilə izolyasiya olunub; admin yalnız öz saytlarını görür |
@@ -148,7 +163,7 @@ Cavab:
 npm test
 ```
 
-36 test saxta OpenAI serveri ilə işləyir (real açar lazım deyil) və bunları yoxlayır: admin auth, CSRF, tenant izolyasiyası, embed domen yoxlaması, token saxtalaşdırma, bilik bazası axtarışı, bilet yaradılması, sistem promptu sızması, moderasiya, SSRF, açar yenilənməsi, kvota, brute-force bloklama.
+Testlər saxta OpenAI və Meta serverləri ilə işləyir (real açar lazım deyil) və bunları yoxlayır: admin auth, CSRF, tenant izolyasiyası, embed domen yoxlaması, token saxtalaşdırma, bilik bazası axtarışı, bilet yaradılması, sistem promptu sızması, moderasiya, SSRF, açar yenilənməsi, kvota, brute-force bloklama, randevular (ikiqat yazılma daxil), WhatsApp webhook imzası və mesajları.
 
 ## 📁 Struktur
 
@@ -159,6 +174,9 @@ src/
   bot.js           OpenAI məntiqi: sistem promptu, alətlər (bilik bazası axtarışı, sahibə bildiriş), filtrlər
   knowledge.js     BM25 bilik bazası axtarışı
   notify.js        Telegram / e-poçt / webhook
+  booking.js       randevular: boş saatlar, yazma, ləğv
+  booking-tools.js botun randevu alətləri
+  whatsapp.js      WhatsApp: qoşulma, mesajlar, operator, xatırlatma
   security.js      hash, token, origin, SSRF qoruması
   routes/          widget.js · api.js · admin.js
 public/

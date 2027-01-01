@@ -127,18 +127,15 @@ async function sendWebhook(url, secret, payload) {
 }
 
 // Fire all configured channels; never throws (failures are logged and returned).
-async function notifyOwner(site, ticket) {
+async function dispatch(site, { subject, text, payload }) {
   const s = site.settings;
-  const text = formatText(site, ticket);
   const results = {};
   const errors = {};
   const jobs = [
     ['telegram', () => sendTelegram(s.notifyTelegramChatId, text)],
-    ['email', () => sendEmail(s.notifyEmail, `[${site.name}] ${CATEGORY_LABEL[ticket.category] || 'Bildiriş'} (#${ticket.id})`, text)],
-    ['webhook', () => sendWebhook(s.webhookUrl, s.webhookSecret, {
-      event: 'ticket.created', site: { id: site.id, name: site.name }, ticket,
-    })],
+    ['email', () => sendEmail(s.notifyEmail, subject, text)],
   ];
+  if (payload) jobs.push(['webhook', () => sendWebhook(s.webhookUrl, s.webhookSecret, { ...payload, site: { id: site.id, name: site.name } })]);
   await Promise.all(jobs.map(async ([name, fn]) => {
     try { results[name] = await fn(); } catch (e) {
       results[name] = 'error';
@@ -150,4 +147,34 @@ async function notifyOwner(site, ticket) {
   return results;
 }
 
-module.exports = { notifyOwner, formatText, defang, CATEGORY_LABEL, sendEmail, telegramApi };
+const notifyOwner = (site, ticket) => dispatch(site, {
+  subject: `[${site.name}] ${CATEGORY_LABEL[ticket.category] || 'Bildiriş'} (#${ticket.id})`,
+  text: formatText(site, ticket),
+  payload: { event: 'ticket.created', ticket },
+});
+
+// Short text to Telegram and e-mail only.
+const notifyText = (site, subject, text) => dispatch(site, { subject, text });
+
+function notifyAppointment(site, a, what, tz) {
+  const title = what === 'cancelled' ? 'Randevu ləğv edildi' : 'Yeni randevu';
+  const when = require('./booking').describeTime(a.starts_at, tz);
+  const { id, service_name, staff_name, starts_at, ends_at, source, note } = a;
+  return dispatch(site, {
+    subject: `[${site.name}] ${title}: ${when}`,
+    text: [
+      `${what === 'cancelled' ? '❌' : '📅'} ${title} — ${site.name}`,
+      `Vaxt: ${when}`, `Xidmət: ${service_name}`, `İşçi: ${staff_name}`,
+      `Müştəri: ${defang(a.customer_name)}`, `Telefon: ${defang(a.customer_phone)}`,
+      note ? `Qeyd: « ${defang(note)} »` : null, `Randevu #${id}`,
+    ].filter(Boolean).join('\n'),
+    payload: {
+      event: 'appointment.' + what,
+      appointment: { id, service: service_name, staff: staff_name, starts_at, ends_at, source, note, customer_name: a.customer_name, customer_phone: a.customer_phone },
+      // Same shape as a ticket, so the Google Sheets script from the panel writes a row for it too.
+      ticket: { id: 'R-' + id, category: title, urgency: 'normal', customer_name: a.customer_name, customer_contact: a.customer_phone, summary: `${when}, ${service_name}, ${staff_name}` },
+    },
+  });
+}
+
+module.exports = { notifyOwner, notifyText, notifyAppointment, formatText, defang, CATEGORY_LABEL, sendEmail, telegramApi };

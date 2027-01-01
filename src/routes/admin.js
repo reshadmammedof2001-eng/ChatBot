@@ -393,6 +393,7 @@ router.post('/sites/:id/test-notify', requireAdmin, role('editor'), async (req, 
   res.json({ results, errors: results.errors || {} });
 });
 
+require('./admin-booking')(router, { requireAdmin, role, siteParam, audit });
 require('./admin-extra')(router, { requireAdmin, role, siteParam, audit, ROLE_NAMES, failKey, isLocked, recordFailure });
 
 module.exports = router;

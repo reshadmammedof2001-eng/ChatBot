@@ -7,6 +7,7 @@ const { config } = require('../config');
 const db = require('../db');
 const sites = require('../sites');
 const bot = require('../bot');
+const whatsapp = require('../whatsapp');
 const totp = require('../totp');
 const { toCsv } = require('../csv');
 const { importSite } = require('../importer');
@@ -53,7 +54,7 @@ function ticketFilter(site, q) {
 function convFilter(site, q) {
   const where = ['c.site_id = ?'];
   const params = [site.id];
-  if (['widget', 'api', 'test'].includes(q.channel)) { where.push('c.channel = ?'); params.push(q.channel); }
+  if (['widget', 'whatsapp', 'api', 'test'].includes(q.channel)) { where.push('c.channel = ?'); params.push(q.channel); }
   else where.push("c.channel != 'test'");
   if (/^[a-z]{2}$/.test(q.lang || '')) { where.push('c.lang = ?'); params.push(q.lang); }
   if (q.archived !== 'all') { where.push('c.archived = ?'); params.push(q.archived === '1' ? 1 : 0); }
@@ -281,8 +282,13 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     let delivery = null;
     if (kind === 'reply') {
       delivery = { chat: 'skipped', email: 'skipped' };
-      const conv = t.conversation_id ? await db.one('SELECT id FROM conversations WHERE id = ? AND site_id = ?', t.conversation_id, site.id) : null;
-      if (conv) { await bot.saveMessage(conv.id, 'assistant', '👤 ' + body); delivery.chat = 'saved'; }
+      const conv = t.conversation_id ? await db.one('SELECT * FROM conversations WHERE id = ? AND site_id = ?', t.conversation_id, site.id) : null;
+      if (conv?.channel === 'whatsapp') {
+        try { await whatsapp.operatorReply(site, conv, body); delivery.chat = 'sent'; } catch (e) {
+          if (!(e instanceof whatsapp.WhatsAppError)) throw e;
+          return res.status(400).json({ error: e.message });
+        }
+      } else if (conv) { await bot.saveMessage(conv.id, 'assistant', '👤 ' + body); delivery.chat = 'saved'; }
       if (EMAIL_RE.test(t.customer_contact || '')) {
         try {
           delivery.email = await sendEmail(t.customer_contact, `${site.name}: müraciətinizə cavab (#${t.id})`,
@@ -301,7 +307,7 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     const site = await siteParam(req, res); if (!site) return;
     const { where, params } = convFilter(site, req.query);
     const { limit, offset } = paging(req.query);
-    const rows = await db.all(`SELECT c.id, c.channel, c.origin, c.lang, c.archived, c.message_count, c.created_at, c.last_at,
+    const rows = await db.all(`SELECT c.id, c.channel, c.origin, c.bot_paused_until, c.lang, c.archived, c.message_count, c.created_at, c.last_at,
         (SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user' ORDER BY m.id LIMIT 1) AS preview,
         (SELECT COUNT(*) FROM tickets t WHERE t.conversation_id = c.id) AS tickets
       FROM conversations c WHERE ${where} ORDER BY c.last_at DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
@@ -311,10 +317,10 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
 
   router.get('/sites/:id/conversations/:cid/messages', requireAdmin, async (req, res) => {
     const site = await siteParam(req, res); if (!site) return;
-    const conv = (await db.one('SELECT id FROM conversations WHERE id = ? AND site_id = ?', String(req.params.cid).slice(0, 120), site.id));
+    const conv = (await db.one('SELECT id, bot_paused_until FROM conversations WHERE id = ? AND site_id = ?', String(req.params.cid).slice(0, 120), site.id));
     if (!conv) return res.status(404).json({ error: 'Tapılmadı' });
     const msgs = (await db.all('SELECT role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id', conv.id));
-    res.json({ messages: msgs });
+    res.json({ messages: msgs, bot_paused_until: conv.bot_paused_until });
   });
 
   router.delete('/sites/:id/conversations/:cid', requireAdmin, role('owner'), async (req, res) => {
@@ -350,19 +356,23 @@ module.exports = function mount(router, { requireAdmin, role, siteParam, audit, 
     if (contact.length < 5) return res.status(400).json({ error: 'E-poçt və ya telefon daxil edin (ən azı 5 simvol)' });
     const l = like(contact);
     const convs = await db.all(`SELECT DISTINCT c.id FROM conversations c WHERE c.site_id = ? AND (
-        EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND LOWER(m.content) ${LIKE})
-        OR EXISTS (SELECT 1 FROM tickets t WHERE t.conversation_id = c.id AND LOWER(COALESCE(t.customer_contact, '')) ${LIKE}))`, site.id, l, l);
+        LOWER(COALESCE(c.origin, '')) ${LIKE}
+        OR EXISTS (SELECT 1 FROM appointments a WHERE a.conversation_id = c.id AND LOWER(a.customer_phone) ${LIKE})
+        OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND LOWER(m.content) ${LIKE})
+        OR EXISTS (SELECT 1 FROM tickets t WHERE t.conversation_id = c.id AND LOWER(COALESCE(t.customer_contact, '')) ${LIKE}))`, site.id, l, l, l, l);
     const ids = convs.map((c) => c.id);
     let tickets = (await db.run(`DELETE FROM tickets WHERE site_id = ? AND (LOWER(COALESCE(customer_contact, '')) ${LIKE} OR LOWER(summary) ${LIKE})`, site.id, l, l)).changes;
+    let appointments = (await db.run(`DELETE FROM appointments WHERE site_id = ? AND LOWER(customer_phone) ${LIKE}`, site.id, l)).changes;
     let conversations = 0;
     for (let i = 0; i < ids.length; i += 200) {
       const part = ids.slice(i, i + 200);
       tickets += (await db.run(`DELETE FROM tickets WHERE site_id = ? AND conversation_id IN (${marks(part.length)})`, site.id, ...part)).changes;
+      appointments += (await db.run(`DELETE FROM appointments WHERE site_id = ? AND conversation_id IN (${marks(part.length)})`, site.id, ...part)).changes;
       await db.run(`DELETE FROM unanswered WHERE site_id = ? AND conversation_id IN (${marks(part.length)})`, site.id, ...part);
       conversations += (await db.run(`DELETE FROM conversations WHERE site_id = ? AND id IN (${marks(part.length)})`, site.id, ...part)).changes;
     }
     await audit(req, 'gdpr_delete', `${site.id}: ${conversations} conv, ${tickets} tickets`);
-    res.json({ ok: true, conversations, tickets });
+    res.json({ ok: true, conversations, tickets, appointments });
   });
 
   // ---------- unanswered questions ----------

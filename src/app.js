@@ -5,6 +5,7 @@ const path = require('node:path');
 const { config } = require('./config');
 const { safeEqual } = require('./security');
 const { purge } = require('./maintenance');
+const { sendReminders } = require('./whatsapp');
 const fs = require('node:fs');
 const { stamp } = require('./assets');
 
@@ -52,6 +53,13 @@ function createApp() {
     purge().then((r) => res.json({ ok: true, ...r })).catch(next);
   });
 
+  // Appointment reminders for tomorrow over WhatsApp (daily, see vercel.json).
+  app.get('/api/cron/reminders', (req, res, next) => {
+    if (!config.cronSecret || !safeEqual(req.get('authorization') || '', 'Bearer ' + config.cronSecret)) return res.status(404).json({ error: 'Not found' });
+    sendReminders().then((r) => res.json({ ok: true, ...r })).catch(next);
+  });
+
+  app.use('/api/whatsapp', require('./routes/whatsapp'));
   app.use('/api/widget', express.json({ limit: '16kb', strict: true }));
   app.use('/', require('./routes/widget'));
   app.use('/', require('./routes/install'));

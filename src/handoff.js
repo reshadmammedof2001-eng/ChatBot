@@ -108,4 +108,4 @@ async function send(url, payload, { retries = 3, timeoutMs = 8000, fetchImpl, sl
   return last;
 }
 
-module.exports = { saysYes, sign, handoffId, validateContact, buildPayload, send, toLocale, secret };
+module.exports = { normPhone, saysYes, sign, handoffId, validateContact, buildPayload, send, toLocale, secret };
